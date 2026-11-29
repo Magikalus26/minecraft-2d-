@@ -490,6 +490,7 @@ export class World {
         const idFluorite = tryBlockId('fluorite_ore');
         const idLead = tryBlockId('lead_ore');
         const idCertus = tryBlockId('certus_quartz_ore');
+        const idChargedCertus = tryBlockId('charged_certus_ore');
         const idBuddingCertus = tryBlockId('budding_certus_quartz');
 
         if (oreN1 > 0.56 && wy > surfY + 5 && wy < 148) {
@@ -509,7 +510,12 @@ export class World {
         } else if (idUranium && oreN3 > 0.46 && oreN4 < -0.48 && wy > 136 && wy < 186) {
           block = idUranium;
         } else if (idCertus && Math.abs(oreN3 - oreN4) > 1.05 && wy > surfY + 10 && wy < 170) {
-          block = idBuddingCertus && Math.abs(oreN1) > 0.5 ? idBuddingCertus : idCertus;
+          block =
+            idBuddingCertus && Math.abs(oreN1) > 0.52
+              ? idBuddingCertus
+              : idChargedCertus && Math.abs(oreN2) > 0.42
+                ? idChargedCertus
+                : idCertus;
         } else if (oreN1 < -0.58 && wy > surfY + 14 && wy < 170) {
           block = deep ? idDeepslateIron : ID.IRON_ORE;
         } else if (oreN2 < -0.62 && wy > 130 && wy < 182) {
@@ -723,22 +729,35 @@ export class World {
       for (let dx = -5; dx <= 5; dx++) {
         const dist = Math.hypot(dx, dy);
         if (dy < -1 && dist <= 5.2) {
-          this.setRaw(wx + dx, cy + dy, ID.AIR, -1);
+          this.setBlock(wx + dx, cy + dy, ID.AIR, 0, false);
         } else if (dist <= 3.6 && dist >= 1.4) {
-          this.setRaw(wx + dx, cy + dy, idSkystone, idSkystone);
+          this.setBlock(wx + dx, cy + dy, idSkystone, 0, false);
+          this.setBgBlock(wx + dx, cy + dy, idSkystone, false);
         } else if (dist < 1.4) {
-          this.setRaw(wx + dx, cy + dy, ID.AIR, idSkystone);
+          this.setBlock(wx + dx, cy + dy, ID.AIR, 0, false);
+          this.setBgBlock(wx + dx, cy + dy, idSkystone, false);
         }
       }
     }
-    this.setRaw(wx, cy, idChest, idSkystone);
+    this.setBlock(wx, cy, idChest, 0, false);
+    this.setBgBlock(wx, cy, idSkystone, false);
     if (idBudding) {
-      this.setRaw(wx - 1, cy + 1, idBudding, idSkystone);
-      this.setRaw(wx + 1, cy + 1, idBudding, idSkystone);
+      this.setBlock(wx - 1, cy + 1, idBudding, 0, false);
+      this.setBlock(wx + 1, cy + 1, idBudding, 0, false);
     }
     if (idCluster) {
-      this.setRaw(wx - 1, cy, idCluster, idSkystone);
-      this.setRaw(wx + 1, cy, idCluster, idSkystone);
+      this.setBlock(wx - 1, cy, idCluster, 0, false);
+      this.setBlock(wx + 1, cy, idCluster, 0, false);
+    }
+    const idSkyStairs = tryBlockId('skystone_stairs');
+    const idSkySlab = tryBlockId('skystone_hslab');
+    if (idSkyStairs) {
+      this.setBlock(wx - 4, surfY - 1, idSkyStairs, 0, false);
+      this.setBlock(wx + 4, surfY - 1, idSkyStairs, 1, false);
+    }
+    if (idSkySlab) {
+      this.setBlock(wx - 5, surfY - 1, idSkySlab, 0, false);
+      this.setBlock(wx + 5, surfY - 1, idSkySlab, 0, false);
     }
   }
 

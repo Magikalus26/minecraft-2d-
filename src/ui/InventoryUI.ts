@@ -672,6 +672,103 @@ export class InventoryUI {
           ctx.fillText('Clé à molette sur le Poste = DÉCOLLAGE !', 110, 245);
         },
       },
+      {
+        id: 'aeronautics',
+        title: '5. Aeronautics & Tunneliers',
+        caption:
+          '<strong>Create: Aeronautics & Simulated :</strong> Utilisez l\'<strong>Assembleur Physique</strong>, des <strong>Ballons 16 couleurs</strong>, des <strong>Blocs de Levitite</strong> (anti-gravité), des <strong>Ailes Airfoil</strong> et un <strong>Gimbal Gyroscopique</strong>. En mode terrestre, montez des <strong>Pneus Tout-Terrain</strong> et une <strong>Tête de Tunnelier (Borehead + Roues tailleuses)</strong> pour forer des tunnels 3×3 automatiquement !',
+        draw: (ctx, w, h, t) => {
+          ctx.fillStyle = '#1b2029';
+          ctx.fillRect(0, 0, w, h);
+          // Rock tunnel
+          ctx.fillStyle = '#555b66';
+          ctx.fillRect(0, 175, w, 95);
+          const x = 110 + ((t * 48) % 270);
+          ctx.fillStyle = '#242933';
+          ctx.fillRect(0, 95, x + 55, 80);
+          // Rover body
+          ctx.fillStyle = '#8f5d2c';
+          ctx.fillRect(x - 45, 118, 90, 34);
+          ctx.fillStyle = '#7952d9';
+          ctx.fillRect(x - 10, 102, 20, 16); // Levitite
+          // Tires
+          ctx.fillStyle = '#14171c';
+          ctx.beginPath();
+          ctx.arc(x - 28, 160, 15, 0, Math.PI * 2);
+          ctx.arc(x + 28, 160, 15, 0, Math.PI * 2);
+          ctx.fill();
+          // Spinning Borehead
+          drawCog(ctx, x + 54, 136, 28, 10, t * 7, '#dce6f2');
+          ctx.fillStyle = '#ffe3a3';
+          ctx.font = '700 12px monospace';
+          ctx.fillText('Rover Offroad + Tunnelier 3×3 (Borehead)', 110, 48);
+        },
+      },
+      {
+        id: 'mekanism',
+        title: '6. Mekanism (FE, ×5 & Nucléaire)',
+        caption:
+          '<strong>Mekanism :</strong> Produisez de l\'énergie <strong>FE/J</strong> (Solaire, Éolienne, Turbine, <strong>Fission</strong>, <strong>Fusion D+T</strong>), multipliez vos minerais de <strong>×2 à ×5</strong> avec des <strong>Usines Parallèles (×3..×9)</strong>, générez Hydrogène/Polonium/<strong>Antimatière (SPS)</strong>, et utilisez le <strong>Digital Miner</strong>, le <strong>Jetpack H₂</strong>, le <strong>Meka-Tool</strong> et la <strong>MekaSuit</strong> !',
+        draw: (ctx, w, h, t) => {
+          ctx.fillStyle = '#121822';
+          ctx.fillRect(0, 0, w, h);
+          // Fission Reactor + Universal Cable + SPS Antimatter
+          ctx.fillStyle = '#39473d';
+          ctx.fillRect(54, 72, 86, 110);
+          const pulse = 0.6 + Math.sin(t * 5) * 0.4;
+          ctx.fillStyle = `rgba(117, 255, 77, ${pulse.toFixed(2)})`;
+          ctx.fillRect(72, 92, 50, 70);
+          // Cable with energy pulse
+          ctx.fillStyle = '#4ce067';
+          ctx.fillRect(140, 122, 160, 10);
+          const px = 145 + ((t * 110) % 150);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(px, 120, 14, 14);
+          // SPS Antimatter Core
+          ctx.fillStyle = '#4a2b61';
+          ctx.fillRect(300, 72, 96, 110);
+          ctx.fillStyle = '#e66bff';
+          ctx.beginPath();
+          ctx.arc(348, 127, 22 + Math.sin(t * 6) * 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#b8f2ff';
+          ctx.font = '700 12px monospace';
+          ctx.fillText('Fission / Fusion (FE/J) → SPS Antimatière', 105, 42);
+          ctx.fillStyle = '#ffe5a3';
+          ctx.fillText('Les Tapis Create alimentent vos Usines Mekanism !', 82, 232);
+        },
+      },
+      {
+        id: 'storage',
+        title: '7. AE2 / RS & Stockage Spatial',
+        caption:
+          '<strong>Stockage Numérique Unifié :</strong> Trouvez les <strong>Météorites en Skystone</strong> (4 Presses AE2), construisez un <strong>Controller ME/RS</strong> + <strong>Baie à Disques (1k..256k)</strong>, ouvrez votre <strong>Grid Sans-Fil (⚡)</strong> même en plein vol, lancez l\'<strong>Autocrafting CPU</strong> et capturez une salle d\'usine entière dans une <strong>Cellule Spatiale AE2</strong> !',
+        draw: (ctx, w, h, t) => {
+          ctx.fillStyle = '#121524';
+          ctx.fillRect(0, 0, w, h);
+          // Spatial Pylons beaming around a mini factory
+          ctx.fillStyle = '#7852e6';
+          ctx.fillRect(88, 60, 18, 130);
+          ctx.fillRect(410, 60, 18, 130);
+          const alpha = 0.16 + Math.abs(Math.sin(t * 2.5)) * 0.24;
+          ctx.fillStyle = `rgba(128, 240, 255, ${alpha.toFixed(2)})`;
+          ctx.fillRect(106, 68, 304, 114);
+          // ME Controller & Drives inside
+          ctx.fillStyle = '#242938';
+          ctx.fillRect(160, 108, 48, 48);
+          ctx.fillStyle = '#6be6ff';
+          ctx.fillRect(172, 120, 24, 24);
+          ctx.fillStyle = '#59e08a';
+          ctx.fillRect(230, 108, 48, 48);
+          ctx.fillStyle = '#b46bff';
+          ctx.fillRect(300, 108, 48, 48);
+          ctx.fillStyle = '#c4f6ff';
+          ctx.font = '700 12px monospace';
+          ctx.fillText('Stockage ME/RS + Pylônes Spatiaux (11×7)', 106, 38);
+          ctx.fillStyle = '#ffe5a3';
+          ctx.fillText('Bouton ⚡ ME/Mek = Accès Sans-Fil & Spatial !', 94, 232);
+        },
+      },
     ];
   }
 }

@@ -458,7 +458,58 @@ class MinecraftCreateGame {
       return;
     }
 
-    // 1b. ME/RS Terminals, Inscriber, Spatial IO Port & Mekanism machines -> Open Tech Terminal!
+    // 1b. Mekanism Teleporter -> Jump to linked Teleporter!
+    if (id === this.mekanism.ids.MEK_TELEPORTER) {
+      const others = this.mekanism.stats.teleporters.filter((tp) => tp.x !== tx || tp.y !== ty);
+      if (others.length > 0) {
+        const dest = others[0];
+        this.player.x = dest.x + 0.5;
+        this.player.y = dest.y;
+        this.player.vx = 0;
+        this.player.vy = 0;
+        this.sfx.launch();
+        this.showToast(`Téléporté vers (${dest.x}, ${96 - dest.y}) !`);
+      } else {
+        this.showToast('Placez un 2e Téléporteur Mekanism pour activer la liaison.', true);
+      }
+      return;
+    }
+
+    // 1c. Mekanism Cardboard Box -> Pack / Unpack any machine block intact!
+    if (id === this.mekanism.ids.CARDBOARD_BOX && this.mekanism.packedBox) {
+      this.world.setBlock(tx, ty, this.mekanism.packedBox.blockId, this.mekanism.packedBox.meta, true);
+      this.showToast(`Déballé : ${getBlock(this.mekanism.packedBox.blockId).name}`);
+      this.mekanism.packedBox = null;
+      this.sfx.place();
+      return;
+    }
+    if (this.inventory.getSelectedBlockId() === this.mekanism.ids.CARDBOARD_BOX && def.hardness >= 0) {
+      this.mekanism.packedBox = { blockId: id, meta: this.world.getMeta(tx, ty) };
+      this.world.setBlock(tx, ty, this.mekanism.ids.CARDBOARD_BOX, 0, true);
+      this.showToast(`Emballé dans une Boîte en Carton : ${def.name}`);
+      this.sfx.wrench();
+      return;
+    }
+
+    // 1d. Mekanism Tier Installers -> Upgrade any Mekanism machine into a Parallel Factory!
+    const selId = this.inventory.getSelectedBlockId();
+    if (def.mekanism?.role === 'machine') {
+      const tierMap: Record<number, number> = {
+        [this.mekanism.ids.BASIC_TIER_INSTALLER]: this.mekanism.ids.BASIC_FACTORY,
+        [this.mekanism.ids.ADVANCED_TIER_INSTALLER]: this.mekanism.ids.ADVANCED_FACTORY,
+        [this.mekanism.ids.ELITE_TIER_INSTALLER]: this.mekanism.ids.ELITE_FACTORY,
+        [this.mekanism.ids.ULTIMATE_TIER_INSTALLER]: this.mekanism.ids.ULTIMATE_FACTORY,
+      };
+      const targetFactory = tierMap[selId];
+      if (targetFactory && this.inventory.consumeSelected(1)) {
+        this.world.setBlock(tx, ty, targetFactory, 0, true);
+        this.sfx.launch();
+        this.showToast(`Machine améliorée en ${getBlock(targetFactory).name} !`);
+        return;
+      }
+    }
+
+    // 1e. ME/RS Terminals, Inscriber, Spatial IO Port & Mekanism machines -> Open Tech Terminal!
     if (
       def.storage?.role === 'terminal' ||
       def.storage?.role === 'inscriber' ||
@@ -605,7 +656,12 @@ class MinecraftCreateGame {
       return;
     }
 
-    const miningSpeedMult = this.inventory.countItem(this.mekanism.ids.ATOMIC_DISASSEMBLER) > 0 ? 5.0 : 1.0;
+    const miningSpeedMult =
+      this.inventory.countItem(this.mekanism.ids.MEKA_TOOL) > 0
+        ? 8.0
+        : this.inventory.countItem(this.mekanism.ids.ATOMIC_DISASSEMBLER) > 0
+          ? 5.0
+          : 1.0;
 
     // Background wall mining when layerMode === 'bg'
     if (this.controls.layerMode === 'bg') {
@@ -639,7 +695,7 @@ class MinecraftCreateGame {
       this.miningTarget = { x: t.x, y: t.y, progress: 0 };
     }
 
-    // Snappy mining speed (5x instant boost with Atomic Disassembler!)
+    // Snappy mining speed (5x Atomic Disassembler / 8x Meka-Tool!)
     this.miningTarget.progress += (dt * miningSpeedMult) / Math.max(0.14, def.hardness * 0.45);
     if (Math.random() < dt * 12) {
       this.kinetics.emitParticle(
@@ -656,7 +712,6 @@ class MinecraftCreateGame {
     if (this.miningTarget.progress >= 1) {
       this.world.setBlock(t.x, t.y, ID.AIR, 0, true);
       if (id === this.storage.ids.METEORITE_CHEST) {
-        // Skystone Meteorite Chest yields all 4 AE2 Inscriber Presses!
         this.inventory.addItem(this.storage.ids.PRESS_CALCULATION, 1);
         this.inventory.addItem(this.storage.ids.PRESS_ENGINEERING, 1);
         this.inventory.addItem(this.storage.ids.PRESS_LOGIC, 1);
@@ -664,6 +719,8 @@ class MinecraftCreateGame {
         this.showToast('Coffre de Météorite ouvert : 4 Presses AE2 obtenues (Calcul, Ingénierie, Logique, Silicium) !');
       } else if (id === this.storage.ids.CERTUS_CLUSTER) {
         this.inventory.addItem(this.storage.ids.CERTUS_CRYSTAL, 4);
+      } else if (id === this.storage.ids.CHARGED_CERTUS_ORE) {
+        this.inventory.addItem(this.storage.ids.CHARGED_CERTUS, 2);
       } else {
         this.inventory.addItem(def.dropId ?? id, 1);
       }
@@ -681,7 +738,6 @@ class MinecraftCreateGame {
     this.lastFrameTime = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    // FPS tracking
     this.fpsFrames++;
     this.fpsAccum += rawDt;
     if (this.fpsAccum >= 0.5) {
@@ -704,7 +760,11 @@ class MinecraftCreateGame {
         dt,
         isPiloted ? flightInput : null,
         (minedId) => {
-          this.inventory.addItem(minedId, 1);
+          if (this.storage.status.online && this.storage.status.quantumLinked) {
+            this.storage.deposit(minedId, 1);
+          } else {
+            this.inventory.addItem(minedId, 1);
+          }
         },
         (px, py, col, vx, vy) => {
           this.kinetics.emitParticle(px, py, col, vx, vy, 0.55, 3);
@@ -726,12 +786,27 @@ class MinecraftCreateGame {
       }
     }
 
-    // 2. Player Physics (Slabs, 4-Way Stairs, Swimming, Deck Riding + Hydrogen Jetpack & MekaSuit!)
+    // 2. Player Physics + Hydrogen/Armored Jetpack + MekaSuit + Chargepad
     const moveInput = this.inventory.isModalOpen()
       ? { moveX: 0, moveY: 0, jump: false }
       : this.controls.getMoveInput();
-    const hasMekaSuit = this.inventory.countItem(this.mekanism.ids.MEKASUIT) > 0;
-    const hasJetpack = this.inventory.countItem(this.mekanism.ids.HYDROGEN_JETPACK) > 0 || hasMekaSuit;
+    const hasMekaSuit =
+      this.inventory.countItem(this.mekanism.ids.MEKASUIT) > 0 ||
+      this.inventory.countItem(this.mekanism.ids.MEKASUIT_BODYARMOR) > 0;
+    const hasJetpack =
+      this.inventory.countItem(this.mekanism.ids.HYDROGEN_JETPACK) > 0 ||
+      this.inventory.countItem(this.mekanism.ids.ARMORED_JETPACK) > 0 ||
+      hasMekaSuit;
+
+    // Chargepad underfoot instantly recharges Jetpack H2 & Backtank!
+    const feetTile = this.world.getBlockId(Math.floor(this.player.x), Math.floor(this.player.y));
+    if (feetTile === this.mekanism.ids.CHARGEPAD && this.mekanism.stats.feStored > 50) {
+      this.mekanism.stats.gases.hydrogen = Math.min(12000, this.mekanism.stats.gases.hydrogen + dt * 240);
+      this.createExt.backtankAir = Math.min(900, this.createExt.backtankAir + dt * 60);
+      if (Math.random() < dt * 10) {
+        this.kinetics.emitParticle(this.player.x, this.player.y - 0.2, '#52f09c', (Math.random() - 0.5) * 1.4, -2.0, 0.45, 3);
+      }
+    }
 
     if (
       hasJetpack &&
@@ -774,7 +849,7 @@ class MinecraftCreateGame {
       this.performPlaceOrInteract(t.x, t.y);
     }
 
-    // 4. Create Kinetic Network + All 4 Expansion Engines
+    // 4. Unified Industrial Chain: Create Kinetics + Belts -> Mekanism x2..x5 & ME/RS Interfaces!
     this.kinetics.update(this.world, dt, this.player.x, this.player.y, (id, count) => {
       this.inventory.addItem(id, count);
     });
@@ -785,6 +860,28 @@ class MinecraftCreateGame {
       this.player.x,
       this.player.y,
       this.inventory.countItem(this.createExt.ids.BACKTANK) > 0,
+      (wx, wy, itemBlockId, count) => {
+        const targetId = this.world.getBlockId(wx, wy);
+        // Create Belt -> ME Interface / Import Bus / QIO Importer => Digital Storage!
+        if (
+          targetId === this.storage.ids.ME_INTERFACE ||
+          targetId === this.storage.ids.IMPORT_BUS ||
+          targetId === this.mekanism.ids.QIO_IMPORTER
+        ) {
+          this.storage.deposit(itemBlockId, count);
+          this.kinetics.emitParticle(wx + 0.5, wy + 0.3, '#62e0ff', 0, -1.5, 0.4, 3);
+          return true;
+        }
+        // Create Belt -> Mekanism Processing Machine / Factory => x2..x5 Ore Processing!
+        const processed = this.mekanism.tryProcessCreateBeltItem(targetId, itemBlockId, count);
+        if (processed) {
+          if (this.storage.status.online) this.storage.deposit(processed.outId, processed.outCount);
+          else this.inventory.addItem(processed.outId, processed.outCount);
+          this.kinetics.emitParticle(wx + 0.5, wy + 0.3, '#4ce067', 0, -1.8, 0.45, 3);
+          return true;
+        }
+        return false;
+      },
     );
     this.mekanism.update(
       this.world,
@@ -794,12 +891,11 @@ class MinecraftCreateGame {
       this.player.y,
       this.dayTime,
       (oreId, cnt) => {
-        // Digital Miner deposits straight into ME Storage when online, or player inventory
         if (this.storage.status.online) this.storage.deposit(oreId, cnt);
         else this.inventory.addItem(oreId, cnt);
       },
     );
-    this.storage.update(this.world, this.kinetics, dt, this.player.x, this.player.y);
+    this.storage.update(this.world, this.kinetics, dt, this.player.x, this.player.y, this.mekanism.stats.feStored);
 
     // 5. Cellular Fluid Physics (6 Hz)
     this.fluidAccum += dt;

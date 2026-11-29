@@ -1,6 +1,8 @@
 // ============================================================================
-// src/mods/aeronautics/index.ts — Create: Aeronautics & Simulated
-// Physics Assembler, Cockpit, Levitite, Wings, Balloons, Offroad Rovers & Tunneliers
+// src/mods/aeronautics/index.ts — Complete Create: Aeronautics & Simulated (Items 1..18)
+// Physics Assembler, Gimbal Sensor, Torsion Spring, Swivel Bearing, Cockpit,
+// 16-Color Balloon Envelopes, Hot Air Burner, Steam Vent, Levitite, Airfoil Wings,
+// Gyro Propeller Bearing, Smart Propeller, Offroad Tires & Borehead Tunnelier
 // ============================================================================
 
 import { ID, registerModBlock } from '../../blocks/BlockRegistry';
@@ -9,14 +11,19 @@ import { World } from '../../world/WorldGenerator';
 
 export interface AeronauticsIds {
   PHYSICS_ASSEMBLER: number;
+  GIMBAL_SENSOR: number;
+  TORSION_SPRING: number;
+  SWIVEL_BEARING: number;
   STEERING_WHEEL: number;
   THROTTLE_LEVER: number;
   PILOT_SEAT: number;
   GRAB_HANDLES: number;
+  AERO_ALTIMETER: number;
   GYRO_SENSOR: number;
   AVIATOR_GOGGLES: number;
   CONTRAPTION_BLUEPRINT: number;
   BALLOON_ENVELOPE: number;
+  BALLOON_COLORS: number[];
   HOT_AIR_BURNER: number;
   STEAM_VENT: number;
   LEVITITE_BLOCK: number;
@@ -32,13 +39,52 @@ export interface AeronauticsIds {
   ROCK_CUTTER_WHEEL: number;
 }
 
+const BALLOON_PALETTE: Array<[string, string, string, string]> = [
+  ['white', 'Blanc', '#f2efe8', '#c9c2b4'],
+  ['light_gray', 'Gris Clair', '#c2c7cc', '#8f969e'],
+  ['gray', 'Gris', '#6c737d', '#494f57'],
+  ['black', 'Noir', '#292d36', '#4a505e'],
+  ['brown', 'Brun', '#825736', '#593a21'],
+  ['red', 'Rouge', '#c94238', '#8a251e'],
+  ['orange', 'Orange', '#e68432', '#ab5a18'],
+  ['yellow', 'Jaune', '#f0cf46', '#ba9a1e'],
+  ['lime', 'Citron', '#82d63c', '#53991e'],
+  ['green', 'Vert', '#3c8549', '#24592d'],
+  ['cyan', 'Cyan', '#38a8b8', '#1f707d'],
+  ['light_blue', 'Bleu Clair', '#62b8f0', '#3884b8'],
+  ['blue', 'Bleu', '#3c5ec9', '#243c8c'],
+  ['purple', 'Violet', '#8c4cd6', '#5a2896'],
+  ['magenta', 'Magenta', '#cc4ca3', '#8c286c'],
+  ['pink', 'Rose', '#f094b8', '#c46289'],
+];
+
 let registeredIds: AeronauticsIds | null = null;
 
 export function registerAeronauticsMod(): AeronauticsIds {
   if (registeredIds) return registeredIds;
 
+  const balloonColors: number[] = [];
+  for (const [key, label, color, accent] of BALLOON_PALETTE) {
+    const b = registerModBlock({
+      key: `balloon_envelope_${key}`,
+      name: `Enveloppe de Ballon (${label})`,
+      category: 'aeronautics',
+      shape: 'full',
+      solid: true,
+      transparent: false,
+      hardness: 0.4,
+      mass: 0.18,
+      light: 0,
+      color,
+      accent,
+      pattern: 'balloon',
+      contraption: { lift: 14 },
+    });
+    balloonColors.push(b.id);
+  }
+
   const ids: AeronauticsIds = {
-    // Core & Cockpit
+    // Core & Physics
     PHYSICS_ASSEMBLER: registerModBlock({
       key: 'physics_assembler',
       name: 'Assembleur Physique (Aeronautics)',
@@ -55,6 +101,53 @@ export function registerAeronauticsMod(): AeronauticsIds {
       kinetic: { role: 'contraption', connectAll: true },
       contraption: { isHelm: true, isAssembler: true, lift: 6, thrust: 4, ballast: 8 },
     }).id,
+    GIMBAL_SENSOR: registerModBlock({
+      key: 'gimbal_sensor',
+      name: 'Stabilisateur Gyroscopique (Gimbal)',
+      category: 'aeronautics',
+      shape: 'full',
+      solid: true,
+      transparent: false,
+      hardness: 1.0,
+      mass: 0.9,
+      light: 6,
+      color: '#d9a441',
+      accent: '#5ce0ff',
+      pattern: 'casing',
+      contraption: { isGyro: true, ballast: 12 },
+    }).id,
+    TORSION_SPRING: registerModBlock({
+      key: 'torsion_spring',
+      name: 'Ressort de Torsion (Suspension)',
+      category: 'aeronautics',
+      shape: 'full',
+      solid: true,
+      transparent: true,
+      hardness: 0.9,
+      mass: 0.7,
+      light: 0,
+      color: '#767d87',
+      accent: '#d9a441',
+      pattern: 'scaffolding',
+      contraption: { isChassis: true, isOffroadWheel: true, ballast: 4 },
+    }).id,
+    SWIVEL_BEARING: registerModBlock({
+      key: 'swivel_bearing',
+      name: 'Pivot Libre (Swivel Bearing)',
+      category: 'aeronautics',
+      shape: 'full',
+      solid: true,
+      transparent: false,
+      hardness: 1.0,
+      mass: 0.9,
+      light: 0,
+      color: '#8f6b43',
+      accent: '#b8c3cc',
+      pattern: 'windmill',
+      contraption: { isChassis: true },
+    }).id,
+
+    // Cockpit & Navigation
     STEERING_WHEEL: registerModBlock({
       key: 'steering_wheel',
       name: 'Volant de Pilotage',
@@ -72,7 +165,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     THROTTLE_LEVER: registerModBlock({
       key: 'throttle_lever',
-      name: 'Manette des Gaz',
+      name: 'Manette des Gaz (Throttle)',
       category: 'aeronautics',
       shape: 'plant',
       solid: false,
@@ -87,7 +180,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     PILOT_SEAT: registerModBlock({
       key: 'pilot_seat',
-      name: 'Siège de Pilote',
+      name: 'Siège d\'Aviateur (Pilot Seat)',
       category: 'aeronautics',
       shape: 'hslab',
       solid: true,
@@ -114,6 +207,21 @@ export function registerAeronauticsMod(): AeronauticsIds {
       accent: '#7d8590',
       pattern: 'ladder',
       contraption: { ballast: 2 },
+    }).id,
+    AERO_ALTIMETER: registerModBlock({
+      key: 'aero_compass_altimeter',
+      name: 'Boussole & Altimètre Embarqué',
+      category: 'aeronautics',
+      shape: 'plant',
+      solid: false,
+      transparent: true,
+      hardness: 0.5,
+      mass: 0.3,
+      light: 5,
+      color: '#d9a441',
+      accent: '#62f0ff',
+      pattern: 'mechanism',
+      contraption: { isGyro: true },
     }).id,
     GYRO_SENSOR: registerModBlock({
       key: 'gyro_sensor',
@@ -159,22 +267,9 @@ export function registerAeronauticsMod(): AeronauticsIds {
       pattern: 'sheet',
     }).id,
 
-    // Aeronautics (Air)
-    BALLOON_ENVELOPE: registerModBlock({
-      key: 'balloon_envelope',
-      name: 'Enveloppe de Ballon',
-      category: 'aeronautics',
-      shape: 'full',
-      solid: true,
-      transparent: false,
-      hardness: 0.4,
-      mass: 0.18,
-      light: 0,
-      color: '#f0e2c6',
-      accent: '#c94c38',
-      pattern: 'balloon',
-      contraption: { lift: 14 },
-    }).id,
+    // Airships, Planes & Levitation
+    BALLOON_ENVELOPE: balloonColors[0],
+    BALLOON_COLORS: balloonColors,
     HOT_AIR_BURNER: registerModBlock({
       key: 'hot_air_burner',
       name: 'Brûleur à Air Chaud',
@@ -222,7 +317,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     AEROFOIL_WING: registerModBlock({
       key: 'aerofoil_wing',
-      name: 'Aile / Voile Symétrique',
+      name: 'Voile Symétrique / Aile (Airfoil)',
       category: 'aeronautics',
       shape: 'hslab',
       solid: true,
@@ -253,7 +348,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     GYRO_BEARING: registerModBlock({
       key: 'gyro_bearing',
-      name: 'Palier Gyroscopique',
+      name: 'Palier d\'Hélice Gyroscopique (ADAV)',
       category: 'aeronautics',
       shape: 'full',
       solid: true,
@@ -265,7 +360,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
       accent: '#5ce0ff',
       pattern: 'windmill',
       kinetic: { role: 'contraption', connectAll: true, suImpact: 2 },
-      contraption: { isGyro: true, ballast: 12 },
+      contraption: { isGyro: true, lift: 10, thrust: 12, ballast: 12 },
     }).id,
     ANDESITE_PROPELLER: registerModBlock({
       key: 'andesite_propeller',
@@ -285,7 +380,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     SMART_PROPELLER: registerModBlock({
       key: 'smart_propeller',
-      name: 'Hélice Intelligente (Laiton)',
+      name: 'Hélice Intelligente (Pales Réglables)',
       category: 'aeronautics',
       shape: 'full',
       solid: true,
@@ -301,7 +396,7 @@ export function registerAeronauticsMod(): AeronauticsIds {
     }).id,
     PORTABLE_ENGINE: registerModBlock({
       key: 'portable_engine',
-      name: 'Moteur Portable',
+      name: 'Moteur Portable Embarqué',
       category: 'aeronautics',
       shape: 'full',
       solid: true,
@@ -383,10 +478,12 @@ export function registerAeronauticsMod(): AeronauticsIds {
 
   CREATE_RECIPES.push(
     { id: 'aero_assembler', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ID.BRASS_CASING, count: 2 }, { blockId: ID.AIRSHIP_HELM, count: 1 }], output: { blockId: ids.PHYSICS_ASSEMBLER, count: 1 } },
+    { id: 'aero_gimbal', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ID.BRASS_SHEET, count: 2 }, { blockId: ID.COGWHEEL, count: 2 }], output: { blockId: ids.GIMBAL_SENSOR, count: 1 } },
     { id: 'aero_levitite', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ID.BRASS_INGOT, count: 2 }, { blockId: ID.QUARTZ_ORE, count: 2 }], output: { blockId: ids.LEVITITE_BLOCK, count: 2 } },
     { id: 'aero_wing', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ID.WINDMILL_SAIL, count: 2 }, { blockId: ID.OAK_PLANKS_HSLAB, count: 2 }], output: { blockId: ids.AEROFOIL_WING, count: 4 } },
     { id: 'aero_hot_air', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ID.BLAZE_BURNER, count: 1 }, { blockId: ID.COPPER_SHEET, count: 2 }], output: { blockId: ids.HOT_AIR_BURNER, count: 1 } },
     { id: 'aero_smart_prop', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ids.ANDESITE_PROPELLER, count: 1 }, { blockId: ID.BRASS_SHEET, count: 2 }], output: { blockId: ids.SMART_PROPELLER, count: 1 } },
+    { id: 'aero_gyro_prop', station: 'airship', stationLabel: 'Aeronautics', inputs: [{ blockId: ids.PROPELLER_BEARING, count: 1 }, { blockId: ids.GIMBAL_SENSOR, count: 1 }], output: { blockId: ids.GYRO_BEARING, count: 1 } },
     { id: 'aero_tire', station: 'airship', stationLabel: 'Offroad', inputs: [{ blockId: ID.COAL_ORE, count: 2 }, { blockId: ID.IRON_INGOT, count: 2 }], output: { blockId: ids.OFFROAD_TIRE, count: 2 } },
     { id: 'aero_borehead', station: 'airship', stationLabel: 'Tunnelier', inputs: [{ blockId: ID.MECHANICAL_DRILL, count: 2 }, { blockId: ID.BRASS_CASING, count: 1 }], output: { blockId: ids.BOREHEAD_BEARING, count: 1 } },
     { id: 'aero_cutter', station: 'airship', stationLabel: 'Tunnelier', inputs: [{ blockId: ID.CRUSHING_WHEEL, count: 1 }, { blockId: ID.IRON_SHEET, count: 3 }], output: { blockId: ids.ROCK_CUTTER_WHEEL, count: 2 } },
@@ -396,10 +493,6 @@ export function registerAeronauticsMod(): AeronauticsIds {
   return ids;
 }
 
-/**
- * Spawns a ready-to-drive Offroad Tunnel Boring Machine (Rover + Borehead + Rock Cutters)
- * that players can immediately assemble with the Wrench on the Physics Assembler!
- */
 export function buildDemoTunnelRover(world: World, originX: number, originY: number): { helmX: number; helmY: number } {
   const ids = registerAeronauticsMod();
 
@@ -415,14 +508,12 @@ export function buildDemoTunnelRover(world: World, originX: number, originY: num
     world.setGlue(originX + dx, originY + dy, 1);
   };
 
-  // Wheels on bottom row
   g(-2, 1, ids.OFFROAD_TIRE);
   g(-1, 1, ids.WHEEL_MOUNT);
-  g(0, 1, ids.WHEEL_MOUNT);
+  g(0, 1, ids.TORSION_SPRING);
   g(1, 1, ids.WHEEL_MOUNT);
   g(2, 1, ids.OFFROAD_TIRE);
 
-  // Chassis, Portable Engine, Cockpit & Front Tunnelier Borehead
   g(-2, 0, ids.PORTABLE_ENGINE);
   g(-1, 0, ID.CHEST);
   g(0, 0, ids.PHYSICS_ASSEMBLER);
@@ -432,10 +523,9 @@ export function buildDemoTunnelRover(world: World, originX: number, originY: num
   g(3, -1, ids.ROCK_CUTTER_WHEEL);
   g(3, 1, ids.ROCK_CUTTER_WHEEL);
 
-  // Gyro + Levitite stabilizer + Roof lamp
-  g(-1, -1, ids.GYRO_SENSOR);
+  g(-1, -1, ids.GIMBAL_SENSOR);
   g(0, -1, ids.THROTTLE_LEVER);
-  g(1, -1, ID.BRASS_LANTERN);
+  g(1, -1, ids.AERO_ALTIMETER);
   g(2, -1, ids.LEVITITE_BLOCK);
 
   return { helmX: originX, helmY: originY };
