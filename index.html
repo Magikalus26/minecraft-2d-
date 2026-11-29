@@ -148,6 +148,9 @@
         <button id="btn-spawn-airship" class="hud-pill pill-brass" title="Construire un dirigeable modèle à proximité">
           <span class="pill-icon">✈</span><span class="pill-label">Dirigeable</span>
         </button>
+        <button id="btn-terminal" class="hud-pill" title="Terminal Sans-Fil ME/RS, Spatial AE2 & Mekanism FE/Nucléaire">
+          <span class="pill-icon">⚡</span><span class="pill-label">ME/Mek</span>
+        </button>
         <button id="btn-save" class="hud-pill" title="Sauvegarder le monde">
           <span class="pill-icon">💾</span><span class="pill-label">Save</span>
         </button>
@@ -276,19 +279,73 @@
           <div id="craft-list" class="craft-list"></div>
         </div>
 
-        <!-- Tab: Full 400-Block Registry Browser -->
+        <!-- Tab: Full Block Registry Browser (400 base + all 4 mod modules) -->
         <div id="tab-catalog" class="modal-body tab-pane">
           <div class="catalog-toolbar">
-            <input id="catalog-search" type="search" placeholder="Rechercher parmi les 400 blocs (ex: cuivre, escalier, engrenage, ballon)..." autocomplete="off" />
+            <input id="catalog-search" type="search" placeholder="Rechercher un bloc/item (ex: levitite, fission, me_drive, press, escalier)..." autocomplete="off" />
             <div class="catalog-cats" id="catalog-cats">
-              <button class="filter-chip active" data-cat="all">Tous (400)</button>
+              <button id="catalog-all-btn" class="filter-chip active" data-cat="all">Tous</button>
               <button class="filter-chip" data-cat="natural">Naturels</button>
               <button class="filter-chip" data-cat="architectural">Architecture</button>
               <button class="filter-chip" data-cat="create">Create</button>
+              <button class="filter-chip" data-cat="aeronautics">Aeronautics</button>
+              <button class="filter-chip" data-cat="mekanism">Mekanism</button>
+              <button class="filter-chip" data-cat="storage">AE2 / RS</button>
               <button class="filter-chip" data-cat="functional">Fonctionnels</button>
             </div>
           </div>
           <div id="catalog-grid" class="catalog-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modal: Unified AE2/RS Digital Storage Terminal & Mekanism FE/Nuclear Control -->
+    <section id="modal-tech" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tech-title">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h2 id="tech-title">⚡ Réseau ME/RS & Mekanism</h2>
+          <div class="modal-tabs" id="tech-tabs">
+            <button class="tab-btn active" data-tech-tab="storage">Grid ME/RS</button>
+            <button class="tab-btn" data-tech-tab="autocraft">Autocraft & Spatial</button>
+            <button class="tab-btn" data-tech-tab="mekanism">Mekanism FE/Nucléaire</button>
+          </div>
+          <button id="btn-close-tech" class="modal-close" aria-label="Fermer">✕</button>
+        </div>
+
+        <!-- Tech Tab 1: Unified AE2/RS Storage Grid (Wireless, usable in flight!) -->
+        <div id="tech-tab-storage" class="modal-body tab-pane active">
+          <div class="tech-status-bar" id="me-status-bar"></div>
+          <div class="tech-toolbar">
+            <input id="me-search" type="search" placeholder="Filtrer le stockage numérique ME/RS…" autocomplete="off" />
+            <button id="btn-me-deposit-all" class="btn-brass-sm">Tout Déposer</button>
+            <button id="btn-me-toggle-channels" class="btn-iron">Canaux AE2 : OFF</button>
+          </div>
+          <div id="me-storage-grid" class="catalog-grid"></div>
+        </div>
+
+        <!-- Tech Tab 2: Autocrafting CPUs, 4-Press Inscriber & AE2 Spatial Storage -->
+        <div id="tech-tab-autocraft" class="modal-body tab-pane">
+          <div class="tech-card-row">
+            <div class="tech-card">
+              <h3>Stockage Spatial AE2 (Capture de Pièce)</h3>
+              <p id="spatial-status" class="tech-dim">Aucune salle capturée dans la Cellule Spatiale.</p>
+              <div class="menu-btn-group">
+                <button id="btn-spatial-capture" class="btn-brass-sm">Capturer Salle (11×7)</button>
+                <button id="btn-spatial-deploy" class="btn-iron">Redéployer Ici</button>
+              </div>
+            </div>
+            <div class="tech-card">
+              <h3>File d'Autocrafting CPU</h3>
+              <div id="me-craft-queue" class="tech-dim">Aucune tâche en cours.</div>
+            </div>
+          </div>
+          <h3 class="tech-subhead">Schémas & Crafting Grid (Remplissage tactile auto)</h3>
+          <div id="me-autocraft-list" class="craft-list"></div>
+        </div>
+
+        <!-- Tech Tab 3: Mekanism FE/J Grid, Gases & Nuclear Fission/Fusion/SPS -->
+        <div id="tech-tab-mekanism" class="modal-body tab-pane">
+          <div id="mek-dashboard" class="mek-dashboard"></div>
         </div>
       </div>
     </section>
@@ -319,7 +376,7 @@
         </div>
         <div class="modal-body menu-body">
           <div class="menu-section">
-            <h3>Gestion du Monde</h3>
+            <h3>Gestion du Monde & Structures Mods</h3>
             <div class="menu-row">
               <label for="input-seed">Graine (Seed)</label>
               <input id="input-seed" type="text" value="create2026" />
@@ -327,8 +384,12 @@
             <div class="menu-btn-group">
               <button id="btn-menu-save" class="btn-brass">Sauvegarder (IndexedDB)</button>
               <button id="btn-menu-new-world" class="btn-iron">Nouveau Monde</button>
-              <button id="btn-menu-demo-factory" class="btn-iron">Générer Usine Create</button>
-              <button id="btn-menu-demo-airship" class="btn-brass">Générer Dirigeable</button>
+              <button id="btn-menu-demo-factory" class="btn-iron">Usine Create</button>
+              <button id="btn-menu-demo-airship" class="btn-brass">Dirigeable Air</button>
+              <button id="btn-menu-demo-rover" class="btn-brass">Rover Tunnelier</button>
+              <button id="btn-menu-demo-mek" class="btn-iron">Labo Mekanism</button>
+              <button id="btn-menu-demo-me" class="btn-iron">Salle ME/RS Spatiale</button>
+              <button id="btn-menu-demo-meteor" class="btn-iron">Météorite AE2</button>
             </div>
           </div>
 
@@ -340,11 +401,10 @@
           <div class="menu-section">
             <h3>Contrôles iPhone 16e & Clavier</h3>
             <ul class="controls-help">
-              <li><strong>Déplacement :</strong> Stick gauche ou <code>A/D</code> / <code>Q/D</code> + <code>Espace</code></li>
-              <li><strong>Miner / Poser :</strong> Tap sur le monde ou bouton contextuel droit (Clic gauche / droit sur PC)</li>
-              <li><strong>Zoom :</strong> Pincer à 2 doigts (Pinch-to-zoom) ou molette souris</li>
-              <li><strong>Clé à molette (🔧) :</strong> Pivoter machines/escaliers, basculer embrayages, ou <strong>assembler un Dirigeable</strong> sur un Poste de pilotage !</li>
-              <li><strong>Super Glue (🧪) :</strong> Coller des blocs ensemble pour former le châssis d'une Contraption volante.</li>
+              <li><strong>Déplacement :</strong> Stick gauche ou <code>A/D</code> / <code>Q/D</code> + <code>Espace</code> (Jetpack H₂ en vol si équipé !)</li>
+              <li><strong>Miner / Poser :</strong> Tap sur le monde ou bouton contextuel droit (Atomic Disassembler = ×5, Extendo Grip = portée 18)</li>
+              <li><strong>Clé à molette (🔧) :</strong> Pivoter machines/escaliers, assembler un <strong>Dirigeable / Rover / Tunnelier</strong> (Poste, Assembleur Physique, Volant), ou ouvrir un Terminal ME/RS.</li>
+              <li><strong>Terminal Sans-Fil (⚡) :</strong> Accès ME/RS, Autocrafting, Spatial AE2 et Mekanism FE/Nucléaire même en plein vol !</li>
             </ul>
           </div>
         </div>

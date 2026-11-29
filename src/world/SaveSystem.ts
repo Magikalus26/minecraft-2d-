@@ -2,6 +2,8 @@
 // SaveSystem.ts — IndexedDB Primary Persistence + localStorage Fallback
 // ============================================================================
 
+import { SerializedMekanismState } from '../mods/mekanism';
+import { SerializedStorageState } from '../mods/storage';
 import { SerializedContraption } from '../physics/ContraptionEntity';
 import { SerializedChunk } from './WorldGenerator';
 
@@ -25,6 +27,10 @@ export interface SavePayload {
   inventory: InventorySlotData[];
   chunks: SerializedChunk[];
   contraptions: SerializedContraption[];
+  mods?: {
+    mekanism?: SerializedMekanismState;
+    storage?: SerializedStorageState;
+  };
 }
 
 const DB_NAME = 'minecraft2d_create_db';

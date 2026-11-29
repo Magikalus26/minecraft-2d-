@@ -197,10 +197,12 @@ export class InventoryUI {
   }
 
   public isModalOpen(): boolean {
+    const tech = document.getElementById('modal-tech');
     return (
       !this.modalInv.classList.contains('hidden') ||
       !this.modalPonder.classList.contains('hidden') ||
-      !document.getElementById('modal-menu')!.classList.contains('hidden')
+      !document.getElementById('modal-menu')!.classList.contains('hidden') ||
+      Boolean(tech && !tech.classList.contains('hidden'))
     );
   }
 
@@ -229,6 +231,7 @@ export class InventoryUI {
     this.modalInv.classList.add('hidden');
     this.modalPonder.classList.add('hidden');
     document.getElementById('modal-menu')!.classList.add('hidden');
+    document.getElementById('modal-tech')?.classList.add('hidden');
     this.stopPonderLoop();
   }
 
@@ -383,6 +386,8 @@ export class InventoryUI {
   }
 
   private renderCatalogGrid(): void {
+    const allBtn = document.getElementById('catalog-all-btn');
+    if (allBtn) allBtn.textContent = `Tous (${BLOCKS.length})`;
     this.catalogGrid.innerHTML = '';
     const q = this.catalogSearch.value.trim().toLowerCase();
 
