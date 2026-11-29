@@ -6,7 +6,7 @@ import { BLOCKS, ID, drawBlockIconToCanvas, getBlock, getTextureAtlas } from './
 import { CREATE_RECIPES, KineticNetworkManager } from './create/KineticNetwork';
 import { buildDemoTunnelRover, registerAeronauticsMod } from './mods/aeronautics';
 import { CreateExtensionManager } from './mods/create';
-import { MekanismEngine } from './mods/mekanism';
+import { DigitalMinerFilter, MekanismEngine } from './mods/mekanism';
 import { DigitalStorageEngine } from './mods/storage';
 import { ContraptionEntity } from './physics/ContraptionEntity';
 import { PlayerState, createPlayer, stepPlayerPhysics } from './physics/PlayerPhysics';
@@ -326,8 +326,12 @@ class MinecraftCreateGame {
       def.mekanism?.role === 'miner' ||
       def.mekanism?.role === 'multiblock' ||
       def.mekanism?.role === 'generator' ||
+      def.mekanism?.role === 'storage' ||
       def.storage?.role === 'controller' ||
+      def.storage?.role === 'drive' ||
       def.storage?.role === 'terminal' ||
+      def.storage?.role === 'crafter' ||
+      def.storage?.role === 'cpu' ||
       def.storage?.role === 'inscriber' ||
       def.storage?.role === 'spatial' ||
       blockId === ID.CRAFTING_TABLE ||
@@ -511,21 +515,6 @@ class MinecraftCreateGame {
     }
     const def = getBlock(id);
     this.sfx.wrench();
-    if (def.storage?.role === 'terminal' || def.storage?.role === 'controller') {
-      this.inspectedMachineTile = { x: tx, y: ty };
-      this.openAtelierMachine('storage');
-      return;
-    }
-    if (def.storage?.role === 'spatial' || def.storage?.role === 'inscriber') {
-      this.inspectedMachineTile = { x: tx, y: ty };
-      this.openAtelierMachine('autocraft');
-      return;
-    }
-    if (def.mekanism?.role === 'reactor' || def.mekanism?.role === 'multiblock' || def.mekanism?.role === 'miner') {
-      this.inspectedMachineTile = { x: tx, y: ty };
-      this.openAtelierMachine('mekanism');
-      return;
-    }
     if (this.isInteractiveMachineBlock(id) || def.category !== 'natural') {
       this.openMachinePanelForTile(tx, ty);
       return;
@@ -542,11 +531,25 @@ class MinecraftCreateGame {
       this.inventory.openAtelierTab('craft');
       return;
     }
-    if (def.storage?.role === 'terminal' || def.storage?.role === 'controller') {
+    if (
+      def.key === 'me_grid' ||
+      def.key === 'me_crafting_grid' ||
+      def.key === 'me_fluid_grid' ||
+      def.key === 'rs_grid' ||
+      def.key === 'rs_crafting_grid' ||
+      def.key === 'rs_fluid_grid' ||
+      def.key === 'qio_dashboard'
+    ) {
       this.openAtelierMachine('storage');
       return;
     }
-    if (def.storage?.role === 'spatial') {
+    if (
+      def.storage?.role === 'spatial' ||
+      def.storage?.role === 'crafter' ||
+      def.key === 'me_pattern_grid' ||
+      def.key === 'me_pattern_access_terminal' ||
+      def.key === 'rs_pattern_grid'
+    ) {
       this.openAtelierMachine('autocraft');
       return;
     }
@@ -1100,6 +1103,8 @@ class MinecraftCreateGame {
         if (
           targetId === this.storage.ids.ME_INTERFACE ||
           targetId === this.storage.ids.IMPORT_BUS ||
+          targetId === this.storage.ids.RS_INTERFACE ||
+          targetId === this.storage.ids.RS_IMPORTER ||
           targetId === this.mekanism.ids.QIO_IMPORTER
         ) {
           this.storage.deposit(itemBlockId, count);
@@ -1565,7 +1570,7 @@ class MinecraftCreateGame {
       panel.innerHTML = `
         <div class="tech-card">
           <h3>Aucune machine sélectionnée</h3>
-          <p class="tech-dim">Touchez une machine posée dans le monde (Presse Create, Mélangeur, Assembleur Aeronautics, Usine/Réacteur Mekanism, Controller AE2/RS) ou utilisez les onglets ci-dessus (Grid ME/RS, Autocraft & Spatial, Mekanism FE/Nucléaire).</p>
+          <p class="tech-dim">Touchez une machine posée dans le monde (Infuseur, Broyeur, Digital Miner, Réacteur Fission/Fusion, Controller ME/RS, Baie à Disques, Inscriber AE2, Presse Create, Assembleur Aeronautics) ou utilisez les onglets ci-dessus.</p>
         </div>
       `;
       return;
@@ -1605,13 +1610,13 @@ class MinecraftCreateGame {
       stats.innerHTML = `
         <div class="machine-stat-box"><div class="lbl">Énergie Réseau</div><div class="val">${Math.round(ms.feStored).toLocaleString()} FE</div></div>
         <div class="machine-stat-box"><div class="lbl">Tier / Rôle</div><div class="val">${(def.mekanism.tier || def.mekanism.role).toUpperCase()}</div></div>
-        <div class="machine-stat-box"><div class="lbl">Flux</div><div class="val">${def.mekanism.fePerTick ? `${def.mekanism.fePerTick} FE/t` : 'Sync'}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Flux</div><div class="val">${def.mekanism.fePerTick ? `${def.mekanism.fePerTick > 0 ? '+' : ''}${def.mekanism.fePerTick} FE/t` : 'Sync'}</div></div>
       `;
     } else if (def.storage) {
       const ss = this.storage.status;
       stats.innerHTML = `
-        <div class="machine-stat-box"><div class="lbl">Stockage ME/RS</div><div class="val">${ss.usedBytes}/${ss.totalBytes} B</div></div>
-        <div class="machine-stat-box"><div class="lbl">Canaux</div><div class="val">${ss.channelsUsed}/${ss.channelsMax}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Stockage ME/RS</div><div class="val">${ss.usedBytes.toLocaleString()} / ${ss.totalBytes.toLocaleString()} B</div></div>
+        <div class="machine-stat-box"><div class="lbl">Canaux</div><div class="val">${ss.channelsUsed} / ${ss.channelsMax}</div></div>
         <div class="machine-stat-box"><div class="lbl">Autocraft CPUs</div><div class="val">${ss.craftingCpus} CPU</div></div>
       `;
     } else if (def.contraption) {
@@ -1629,7 +1634,288 @@ class MinecraftCreateGame {
     }
     panel.appendChild(stats);
 
-    // Contextual Interactive Actions
+    // Helper for 1-tap tactile machine recipes
+    const renderMachineOpsCard = (
+      title: string,
+      subtitle: string,
+      ops: Array<{
+        label: string;
+        feCost: number;
+        inputs: Array<{ blockId: number; count: number }>;
+        outId: number;
+        outCount: number;
+      }>,
+    ) => {
+      const card = document.createElement('div');
+      card.className = 'tech-card';
+      card.innerHTML = `<h3>${title}</h3><div class="tech-dim">${subtitle}</div>`;
+      const list = document.createElement('div');
+      list.className = 'craft-list';
+      for (const op of ops) {
+        const hasItems = op.inputs.every((i) => this.inventory.countItem(i.blockId) >= i.count);
+        const hasFe = this.mekanism.stats.feStored >= op.feCost;
+        const can = hasItems && hasFe;
+        const row = document.createElement('div');
+        row.className = `craft-card${can ? ' craftable' : ''}`;
+        const left = document.createElement('div');
+        left.className = 'craft-left';
+        const icv = document.createElement('canvas');
+        icv.width = 32;
+        icv.height = 32;
+        drawBlockIconToCanvas(icv, op.outId, 0);
+        left.appendChild(icv);
+        const meta = document.createElement('div');
+        meta.className = 'craft-meta';
+        const reqs = op.inputs
+          .map((i) => {
+            const own = this.inventory.countItem(i.blockId);
+            return `<span class="ing-pill ${own >= i.count ? 'ing-ok' : 'ing-miss'}">${getBlock(i.blockId).name} ${own}/${i.count}</span>`;
+          })
+          .join('');
+        meta.innerHTML = `<div class="craft-title">${op.label} ×${op.outCount}</div><div class="craft-station">Coût : ${op.feCost} FE</div><div class="craft-reqs">${reqs}</div>`;
+        left.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.className = 'btn-brass-sm';
+        btn.textContent = 'Traiter';
+        btn.disabled = !can;
+        btn.addEventListener('click', () => {
+          if (this.mekanism.stats.feStored < op.feCost) {
+            this.showToast('Énergie FE insuffisante !', true);
+            return;
+          }
+          if (this.inventory.tryTransactItems(op.inputs, op.outId, op.outCount)) {
+            this.mekanism.stats.feStored -= op.feCost;
+            this.sfx.place();
+            this.showToast(`Produit : ${getBlock(op.outId).name} ×${op.outCount}`);
+            this.renderActiveMachineContext();
+          }
+        });
+        row.appendChild(left);
+        row.appendChild(btn);
+        list.appendChild(row);
+      }
+      card.appendChild(list);
+      panel.appendChild(card);
+    };
+
+    const mk = this.mekanism.ids;
+    const st = this.storage.ids;
+
+    // 1. Dedicated Tactile UI: Metallurgic Infuser
+    if (def.key === 'metallurgic_infuser') {
+      renderMachineOpsCard(
+        'Infuseur Métallurgique — Recettes Tactiles',
+        'Consomme vos ressources et l\'énergie FE du réseau en 1 toucher :',
+        [
+          { label: 'Lingot d\'Acier (Steel)', feCost: 400, inputs: [{ blockId: ID.IRON_INGOT, count: 1 }, { blockId: ID.COAL_ORE, count: 2 }], outId: mk.STEEL_INGOT, outCount: 2 },
+          { label: 'Lingot de Bronze', feCost: 300, inputs: [{ blockId: ID.COPPER_INGOT, count: 3 }, { blockId: mk.TIN_INGOT, count: 1 }], outId: mk.BRONZE_INGOT, outCount: 4 },
+          { label: 'Alliage Infusé (Rouge)', feCost: 500, inputs: [{ blockId: ID.IRON_INGOT, count: 1 }, { blockId: ID.REDSTONE_ORE, count: 1 }], outId: mk.INFUSED_ALLOY, outCount: 2 },
+          { label: 'Alliage Renforcé (Violet)', feCost: 900, inputs: [{ blockId: mk.INFUSED_ALLOY, count: 1 }, { blockId: ID.DIAMOND_ORE, count: 1 }], outId: mk.REINFORCED_ALLOY, outCount: 2 },
+          { label: 'Alliage Atomique (Rose)', feCost: 1400, inputs: [{ blockId: mk.REINFORCED_ALLOY, count: 1 }, { blockId: mk.REFINED_OBSIDIAN, count: 1 }], outId: mk.ATOMIC_ALLOY, outCount: 2 },
+          { label: 'Circuit Contrôle Basique', feCost: 450, inputs: [{ blockId: mk.OSMIUM_INGOT, count: 1 }, { blockId: ID.REDSTONE_ORE, count: 1 }], outId: mk.BASIC_CIRCUIT, outCount: 2 },
+        ],
+      );
+    }
+
+    // 2. Dedicated Tactile UI: Mekanism Crusher / Enrichment / Purification / Injection / x5 / Factories
+    if (
+      def.key === 'mek_crusher' ||
+      def.key === 'enrichment_chamber' ||
+      def.key === 'purification_chamber' ||
+      def.key === 'chemical_injection_chamber' ||
+      def.key === 'chemical_dissolution_chamber' ||
+      def.key === 'chemical_washer' ||
+      def.key === 'chemical_crystallizer' ||
+      def.key.endsWith('_factory')
+    ) {
+      const mult = Math.min(5, Math.max(2, def.mekanism?.factorySpeed ?? 2));
+      const isCrusher = def.key === 'mek_crusher';
+      renderMachineOpsCard(
+        isCrusher ? 'Broyeur Mekanism — Poussières & Biocarburant' : `Traitement Minerais ×${mult} (${def.name})`,
+        isCrusher
+          ? 'Broie lingots en poussières fines et matières organiques en biocarburant :'
+          : `Multiplicateur actif ×${mult} (compatible tapis Create & Usines parallèles) :`,
+        isCrusher
+          ? [
+              { label: 'Poussière de Fer', feCost: 200, inputs: [{ blockId: ID.IRON_INGOT, count: 1 }], outId: mk.IRON_DUST, outCount: 1 },
+              { label: 'Poussière d\'Osmium', feCost: 200, inputs: [{ blockId: mk.OSMIUM_INGOT, count: 1 }], outId: mk.OSMIUM_DUST, outCount: 1 },
+              { label: 'Poussière d\'Uranium', feCost: 250, inputs: [{ blockId: mk.URANIUM_INGOT, count: 1 }], outId: mk.URANIUM_DUST, outCount: 1 },
+              { label: 'Poussière de Diamant', feCost: 300, inputs: [{ blockId: ID.DIAMOND_ORE, count: 1 }], outId: mk.DIAMOND_DUST, outCount: 2 },
+              { label: 'Biocarburant (Bio Fuel)', feCost: 150, inputs: [{ blockId: ID.OAK_LEAVES, count: 2 }], outId: mk.BIO_FUEL, outCount: 4 },
+            ]
+          : [
+              { label: `Fer (×${mult})`, feCost: 350, inputs: [{ blockId: ID.IRON_ORE, count: 1 }], outId: ID.IRON_INGOT, outCount: mult },
+              { label: `Cuivre (×${mult})`, feCost: 350, inputs: [{ blockId: ID.COPPER_ORE, count: 1 }], outId: ID.COPPER_INGOT, outCount: mult },
+              { label: `Osmium (×${mult})`, feCost: 400, inputs: [{ blockId: mk.OSMIUM_ORE, count: 1 }], outId: mk.OSMIUM_INGOT, outCount: mult },
+              { label: `Étain (×${mult})`, feCost: 350, inputs: [{ blockId: mk.TIN_ORE, count: 1 }], outId: mk.TIN_INGOT, outCount: mult },
+              { label: `Uranium (×${mult})`, feCost: 450, inputs: [{ blockId: mk.URANIUM_ORE, count: 1 }], outId: mk.URANIUM_INGOT, outCount: mult },
+            ],
+      );
+    }
+
+    // 3. Dedicated Tactile UI: Digital Miner (Filter, Radius, Depth & Visual Area Preview)
+    if (def.key === 'digital_miner') {
+      const cfg = this.mekanism.minerConfig;
+      const card = document.createElement('div');
+      card.className = 'tech-card';
+      card.innerHTML = `
+        <h3>Digital Miner — Configuration Tactile</h3>
+        <div class="tech-dim">Rayon : <strong>${cfg.radius} blocs</strong> · Profondeur : <strong>${cfg.depth} blocs</strong> · Statut : <strong>${cfg.running ? 'EN MARCHE' : 'PAUSE'}</strong></div>
+      `;
+
+      const filters: Array<[DigitalMinerFilter, string]> = [
+        ['all', 'Tous Minerais'],
+        ['osmium', 'Osmium'],
+        ['uranium', 'Uranium/Fluorite'],
+        ['diamond', 'Diamant/Or'],
+        ['certus', 'Certus AE2'],
+        ['metals', 'Métaux'],
+      ];
+      const fRow = document.createElement('div');
+      fRow.className = 'chip-scroll-row';
+      for (const [fKey, fLabel] of filters) {
+        const chip = document.createElement('button');
+        chip.className = `filter-chip${cfg.filter === fKey ? ' active' : ''}`;
+        chip.textContent = fLabel;
+        chip.addEventListener('click', () => {
+          this.mekanism.minerConfig.filter = fKey;
+          this.renderActiveMachineContext();
+        });
+        fRow.appendChild(chip);
+      }
+      card.appendChild(fRow);
+
+      const btnGrid = document.createElement('div');
+      btnGrid.className = 'menu-btn-group';
+      const mkBtn = (text: string, cls: string, fn: () => void) => {
+        const b = document.createElement('button');
+        b.className = cls;
+        b.textContent = text;
+        b.addEventListener('click', fn);
+        btnGrid.appendChild(b);
+      };
+      mkBtn(cfg.running ? '⏸ Mettre en Pause' : '▶ Démarrer Minage', 'btn-brass', () => {
+        cfg.running = !cfg.running;
+        this.renderActiveMachineContext();
+      });
+      mkBtn(cfg.showAreaPreview ? '👁 Zone Visuelle : ON' : '👁 Zone Visuelle : OFF', `btn-iron${cfg.showAreaPreview ? ' active-toggle' : ''}`, () => {
+        cfg.showAreaPreview = !cfg.showAreaPreview;
+        this.showToast(cfg.showAreaPreview ? 'Aperçu visuel de la zone Digital Miner ACTIVÉ' : 'Aperçu visuel masqué');
+        this.renderActiveMachineContext();
+      });
+      mkBtn('Rayon −4', 'btn-iron', () => {
+        cfg.radius = Math.max(8, cfg.radius - 4);
+        this.renderActiveMachineContext();
+      });
+      mkBtn('Rayon +4', 'btn-iron', () => {
+        cfg.radius = Math.min(32, cfg.radius + 4);
+        this.renderActiveMachineContext();
+      });
+      mkBtn('Profondeur −8', 'btn-iron', () => {
+        cfg.depth = Math.max(16, cfg.depth - 8);
+        this.renderActiveMachineContext();
+      });
+      mkBtn('Profondeur +8', 'btn-iron', () => {
+        cfg.depth = Math.min(64, cfg.depth + 8);
+        this.renderActiveMachineContext();
+      });
+      mkBtn('⛏ Extraire 1 Minerai Maintenant', 'btn-brass', () => {
+        const found = this.mekanism.runDigitalMinerPulse(this.world, this.kinetics, tile.x, tile.y, (oreId, cnt) => {
+          if (this.storage.status.online) this.storage.deposit(oreId, cnt);
+          else this.inventory.addItem(oreId, cnt);
+          this.showToast(`Digital Miner extrait : ${getBlock(oreId).name} ×${cnt}`);
+        });
+        if (!found) this.showToast('Aucun minerai correspondant au filtre dans cette zone.', true);
+      });
+      card.appendChild(btnGrid);
+      panel.appendChild(card);
+    }
+
+    // 4. Dedicated Tactile UI: Fission & Fusion Nuclear Reactors
+    if (def.mekanism?.role === 'reactor') {
+      const ms = this.mekanism.stats;
+      const tempPct = Math.min(100, Math.round(((ms.fissionTempK - 300) / 900) * 100));
+      const card = document.createElement('div');
+      card.className = 'tech-card';
+      card.innerHTML = `
+        <h3>Contrôle Réacteur Nucléaire (${def.key.includes('fusion') ? 'Fusion D-T' : 'Fission'})</h3>
+        <div class="tech-dim">Température : <strong>${Math.round(ms.fissionTempK)} K</strong> · Radiations : <strong style="color:${ms.radiationMsv > 10 ? '#ff8f87' : '#54d17a'}">${ms.radiationMsv.toFixed(2)} mSv</strong></div>
+        <div class="mek-bar-track"><div class="mek-bar-fill hot" style="width:${tempPct}%"></div></div>
+        <div class="tech-dim">Combustible Fissile : ${Math.round(ms.gases.fissileFuel)} mB · Sodium : ${Math.round(ms.gases.liquidSodium)} mB · D-T : ${Math.round(ms.gases.dtFuel)} mB</div>
+      `;
+      const row = document.createElement('div');
+      row.className = 'menu-btn-group';
+      const btnScram = document.createElement('button');
+      btnScram.className = ms.fissionScrammed ? 'btn-brass' : 'btn-iron';
+      btnScram.textContent = ms.fissionScrammed ? '▶ Réactiver Réacteur' : '🛑 SCRAM (Arrêt Urgence)';
+      btnScram.addEventListener('click', () => {
+        ms.fissionScrammed = !ms.fissionScrammed;
+        this.showToast(ms.fissionScrammed ? 'SCRAM activé — Barres de contrôle abaissées !' : 'Réacteur remis en service !');
+        this.renderActiveMachineContext();
+      });
+      const btnCool = document.createElement('button');
+      btnCool.className = 'btn-iron';
+      btnCool.textContent = '❄ Injecter Sodium (-220 K)';
+      btnCool.addEventListener('click', () => {
+        this.mekanism.coolFissionReactor();
+        this.showToast(`Refroidissement injecté — Temp : ${Math.round(ms.fissionTempK)} K`);
+        this.renderActiveMachineContext();
+      });
+      row.appendChild(btnScram);
+      row.appendChild(btnCool);
+      card.appendChild(row);
+      panel.appendChild(card);
+    }
+
+    // 5. Dedicated Tactile UI: AE2 Inscriber (3-Slot Top/Mid/Bottom for 4 Presses)
+    if (def.key === 'me_inscriber') {
+      const hasLogic = this.inventory.countItem(st.PRESS_LOGIC) + this.storage.count(st.PRESS_LOGIC) > 0;
+      const hasCalc = this.inventory.countItem(st.PRESS_CALCULATION) + this.storage.count(st.PRESS_CALCULATION) > 0;
+      const hasEng = this.inventory.countItem(st.PRESS_ENGINEERING) + this.storage.count(st.PRESS_ENGINEERING) > 0;
+      const hasSil = this.inventory.countItem(st.PRESS_SILICON) + this.storage.count(st.PRESS_SILICON) > 0;
+      renderMachineOpsCard(
+        'Inscriber AE2 — 3 Slots (Haut: Presse · Milieu: Lingot · Bas: Silicium)',
+        `Presses détectées : Logique ${hasLogic ? '✓' : '✗'} · Calcul ${hasCalc ? '✓' : '✗'} · Ingénierie ${hasEng ? '✓' : '✗'} · Silicium ${hasSil ? '✓' : '✗'}`,
+        [
+          { label: 'Processeur Logique', feCost: 250, inputs: [{ blockId: ID.GOLD_INGOT, count: 1 }, { blockId: st.SILICON, count: 1 }], outId: st.LOGIC_PROCESSOR, outCount: 2 },
+          { label: 'Processeur de Calcul', feCost: 250, inputs: [{ blockId: st.CERTUS_CRYSTAL, count: 1 }, { blockId: st.SILICON, count: 1 }], outId: st.CALCULATION_PROCESSOR, outCount: 2 },
+          { label: 'Processeur d\'Ingénierie', feCost: 300, inputs: [{ blockId: ID.DIAMOND_ORE, count: 1 }, { blockId: st.SILICON, count: 1 }], outId: st.ENGINEERING_PROCESSOR, outCount: 2 },
+          { label: 'Silicium Imprimé', feCost: 150, inputs: [{ blockId: st.CERTUS_CRYSTAL, count: 1 }], outId: st.SILICON, outCount: 2 },
+        ],
+      );
+    }
+
+    // 6. Dedicated Tactile UI: AE2 Charger
+    if (def.key === 'me_charger') {
+      renderMachineOpsCard(
+        'Chargeur AE2 — Charge Électrique de Certus',
+        'Convertit le Quartz de Certus en Quartz de Certus Chargé grâce aux FE du réseau :',
+        [
+          { label: 'Quartz de Certus Chargé', feCost: 400, inputs: [{ blockId: st.CERTUS_CRYSTAL, count: 1 }], outId: st.CHARGED_CERTUS, outCount: 1 },
+        ],
+      );
+    }
+
+    // 7. Dedicated Tactile UI: ME Drive (10 Slots) / RS Disk Drive (8 Slots) / Controllers
+    if (def.storage?.role === 'drive' || def.storage?.role === 'controller') {
+      const isRS = def.key.startsWith('rs_');
+      const totalSlots = isRS ? 8 : 10;
+      const usedSlots = Math.min(totalSlots, Math.max(1, Math.ceil(this.storage.items.size / 4)));
+      const card = document.createElement('div');
+      card.className = 'tech-card';
+      const leds = Array.from({ length: totalSlots }, (_, idx) => {
+        const active = idx < usedSlots;
+        return `<span style="display:inline-block;width:16px;height:10px;border-radius:3px;margin:2px;background:${active ? (isRS ? '#49c6e6' : '#59e08a') : '#283040'};border:1px solid rgba(255,255,255,0.2)"></span>`;
+      }).join('');
+      card.innerHTML = `
+        <h3>${isRS ? 'Refined Storage — Baie 8 Disques & Contrôleur' : 'Applied Energistics 2 — Baie 10 Cellules & Contrôleur'}</h3>
+        <div>${leds}</div>
+        <div class="tech-dim">Disques actifs : ${usedSlots}/${totalSlots} · Mode Canaux : ${isRS ? 'Sans limite (RS)' : this.storage.status.channelModeAE2 ? `AE2 (${this.storage.status.channelsUsed}/${this.storage.status.channelsMax})` : 'Libre'}</div>
+      `;
+      panel.appendChild(card);
+    }
+
+    // Contextual Quick Action Buttons
     const actBar = document.createElement('div');
     actBar.className = 'menu-btn-group';
 
@@ -1660,7 +1946,7 @@ class MinecraftCreateGame {
     if (def.mekanism) {
       const btnMek = document.createElement('button');
       btnMek.className = 'btn-brass';
-      btnMek.textContent = 'Ouvrir Mekanism FE/Nucléaire';
+      btnMek.textContent = 'Tableau Mekanism FE/Gaz';
       btnMek.addEventListener('click', () => this.switchMachineSubTab('mekanism'));
       actBar.appendChild(btnMek);
     }
@@ -1671,6 +1957,12 @@ class MinecraftCreateGame {
       btnGrid.textContent = 'Ouvrir Grid ME/RS';
       btnGrid.addEventListener('click', () => this.switchMachineSubTab('storage'));
       actBar.appendChild(btnGrid);
+
+      const btnAuto = document.createElement('button');
+      btnAuto.className = 'btn-iron';
+      btnAuto.textContent = 'Autocraft & Spatial';
+      btnAuto.addEventListener('click', () => this.switchMachineSubTab('autocraft'));
+      actBar.appendChild(btnAuto);
     }
 
     const btnRot = document.createElement('button');
@@ -1762,7 +2054,7 @@ class MinecraftCreateGame {
     if (!autoList) return;
     autoList.innerHTML = '';
 
-    for (const r of CREATE_RECIPES.slice(0, 40)) {
+    for (const r of CREATE_RECIPES.slice(0, 48)) {
       const can = r.inputs.every((inp) => this.storage.count(inp.blockId) >= inp.count);
       const outDef = getBlock(r.output.blockId);
       const card = document.createElement('div');
@@ -1804,6 +2096,7 @@ class MinecraftCreateGame {
     const mekEl = document.getElementById('mek-dashboard');
     if (!mekEl) return;
     const ms = this.mekanism.stats;
+    const g = ms.gases;
     const fePct = Math.min(100, Math.round((ms.feStored / Math.max(1, ms.feCapacity)) * 100));
     const tempPct = Math.min(100, Math.round(((ms.fissionTempK - 300) / 900) * 100));
     mekEl.innerHTML = `
@@ -1812,20 +2105,22 @@ class MinecraftCreateGame {
         <div class="tech-dim">${Math.round(ms.feStored).toLocaleString()} / ${ms.feCapacity.toLocaleString()} FE (${fePct}%)</div>
         <div class="mek-bar-track"><div class="mek-bar-fill" style="width:${fePct}%"></div></div>
         <div class="tech-dim">Prod: +${ms.feGeneratedPerSec.toLocaleString()} FE/s · Conso: -${ms.feConsumedPerSec.toLocaleString()} FE/s</div>
-        <div class="tech-dim">Digital Miners actifs: ${ms.digitalMinersActive} · Lasers: ${ms.lasers.length}</div>
+        <div class="tech-dim">Digital Miners: ${ms.digitalMinersActive} (Filtre: ${this.mekanism.minerConfig.filter}) · Lasers: ${ms.lasers.length}</div>
       </div>
       <div class="tech-card">
         <h3>Réacteurs Nucléaires & SPS</h3>
-        <div class="tech-dim">Fission: ${ms.fissionOnline ? 'ACTIF' : 'VEILLE'} · Fusion D+T: ${ms.fusionOnline ? 'ACTIF' : 'VEILLE'} · SPS: ${ms.spsOnline ? 'ACTIF' : 'VEILLE'}</div>
+        <div class="tech-dim">Fission: ${ms.fissionOnline && !ms.fissionScrammed ? 'ACTIF' : ms.fissionScrammed ? 'SCRAM' : 'VEILLE'} · Fusion D+T: ${ms.fusionOnline ? 'ACTIF' : 'VEILLE'} · SPS: ${ms.spsOnline ? 'ACTIF' : 'VEILLE'}</div>
         <div class="tech-dim">Température Fission: ${Math.round(ms.fissionTempK)} K · Radiation: ${ms.radiationMsv.toFixed(2)} mSv</div>
         <div class="mek-bar-track"><div class="mek-bar-fill hot" style="width:${tempPct}%"></div></div>
       </div>
       <div class="tech-card">
-        <h3>Réservoirs de Gaz Chimiques</h3>
-        <div class="tech-dim">H₂ (Jetpack): ${Math.round(ms.gases.hydrogen)} mB · O₂: ${Math.round(ms.gases.oxygen)} mB</div>
-        <div class="tech-dim">Deutérium: ${Math.round(ms.gases.deuterium)} mB · Tritium: ${Math.round(ms.gases.tritium)} mB</div>
-        <div class="tech-dim">Fissile: ${Math.round(ms.gases.fissileFuel)} mB · Déchets: ${Math.round(ms.gases.nuclearWaste)} mB</div>
-        <div class="tech-dim">Polonium: ${Math.round(ms.gases.polonium)} mB · Antimatière: ${ms.gases.antimatter.toFixed(1)} mB</div>
+        <h3>Chimie, Fluides & Gaz (22 Simulés)</h3>
+        <div class="tech-dim">Eau lourde: ${Math.round(g.heavyWater)} · Saumure: ${Math.round(g.brine)} · Lithium: ${Math.round(g.lithium)} mB</div>
+        <div class="tech-dim">H₂: ${Math.round(g.hydrogen)} · O₂: ${Math.round(g.oxygen)} · Cl₂: ${Math.round(g.chlorine)} · HCl: ${Math.round(g.hydrogenChloride)} mB</div>
+        <div class="tech-dim">SO₂: ${Math.round(g.sulfurDioxide)} · SO₃: ${Math.round(g.sulfurTrioxide)} · H₂SO₄: ${Math.round(g.sulfuricAcid)} · Éthylène: ${Math.round(g.ethylene)} mB</div>
+        <div class="tech-dim">Vapeur: ${Math.round(g.steam)} · Sodium Liq.: ${Math.round(g.liquidSodium)} · UF₆: ${Math.round(g.uraniumHexafluoride)} mB</div>
+        <div class="tech-dim">Fissile: ${Math.round(g.fissileFuel)} · Déchets: ${Math.round(g.nuclearWaste)} · Pu: ${Math.round(g.plutonium)} · Po: ${Math.round(g.polonium)} mB</div>
+        <div class="tech-dim">Deutérium: ${Math.round(g.deuterium)} · Tritium: ${Math.round(g.tritium)} · D-T: ${Math.round(g.dtFuel)} · Antimatière: ${g.antimatter.toFixed(1)} mB</div>
       </div>
     `;
   }
