@@ -1,5 +1,6 @@
 // ============================================================================
-// ChunkRenderer.ts — 60 FPS OffscreenCanvas 16x16 Chunk Cache & Create Visuals
+// ChunkRenderer.ts — 60 FPS OffscreenCanvas 16x16 Chunk Cache, Parallax Sky,
+// Smooth Player Animations, Green/Red Ghost Preview & Network Overlay Badges
 // ============================================================================
 
 import {
@@ -13,6 +14,7 @@ import {
 import { KineticNetworkManager } from '../create/KineticNetwork';
 import { ContraptionEntity } from '../physics/ContraptionEntity';
 import { PlayerState } from '../physics/PlayerPhysics';
+import { ToolMode } from '../ui/TouchControls';
 import { CHUNK_SIZE, Chunk, WORLD_HEIGHT_CHUNKS, World } from '../world/WorldGenerator';
 
 type SurfaceCanvas = OffscreenCanvas | HTMLCanvasElement;
@@ -23,18 +25,29 @@ interface CachedChunk {
   lastUsedFrame: number;
 }
 
+export interface NetworkHudSnapshot {
+  feStored: number;
+  feCapacity: number;
+  channelsUsed: number;
+  channelsMax: number;
+  channelModeAE2: boolean;
+}
+
 export interface RenderContextState {
   cameraX: number;        // World float center X
   cameraY: number;        // World float center Y
-  zoom: number;           // 0.6 .. 2.5
-  dayTime: number;        // 0 .. 1 (0.25 = noon, 0.75 = midnight)
+  zoom: number;           // 0.55 .. 2.4
+  dayTime: number;        // 0 .. 1 (0.0=dawn 6h, 0.25=noon 12h, 0.5=dusk 18h, 0.75=midnight 0h)
   hoverTile: { x: number; y: number } | null;
   miningTarget: { x: number; y: number; progress: number } | null;
-  toolMode: 'mine' | 'place' | 'wrench' | 'glue';
+  miningActive: boolean;
+  canPlaceGhost: boolean;
+  toolMode: ToolMode;
   gogglesOn: boolean;
   layerMode: 'fg' | 'bg';
   placeMeta: number;
   selectedBlockId: number;
+  networkHud?: NetworkHudSnapshot;
   onRenderModOverlays?: (
     ctx: CanvasRenderingContext2D,
     tilePx: number,
@@ -45,6 +58,19 @@ export interface RenderContextState {
 
 const CHUNK_PX = CHUNK_SIZE * TILE_SIZE; // 256px per chunk cache
 const MAX_CACHED_CHUNKS = 180;
+
+// Deterministic starfield (zero per-frame allocation)
+const STARS: Array<{ nx: number; ny: number; size: number; phase: number }> = [];
+for (let i = 0; i < 42; i++) {
+  const s1 = Math.sin(i * 127.1 + 31.7) * 43758.5453;
+  const s2 = Math.sin(i * 269.5 + 183.3) * 43758.5453;
+  STARS.push({
+    nx: s1 - Math.floor(s1),
+    ny: (s2 - Math.floor(s2)) * 0.52,
+    size: i % 5 === 0 ? 2.5 : 1.6,
+    phase: i * 0.73,
+  });
+}
 
 function createOffscreenSurface(w: number, h: number): {
   canvas: SurfaceCanvas;
@@ -62,6 +88,12 @@ function createOffscreenSurface(w: number, h: number): {
   const ctx = c.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
   return { canvas: c, ctx };
+}
+
+function formatCompactNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
 }
 
 export class ChunkRenderer {
@@ -91,7 +123,6 @@ export class ChunkRenderer {
         const dx = lx * TILE_SIZE;
         const dy = ly * TILE_SIZE;
 
-        // 1. Background wall layer (darkened for interior depth)
         const bgId = chunk.bg[idx];
         const fgId = chunk.fg[idx];
         const fgDef = getBlock(fgId);
@@ -105,7 +136,6 @@ export class ChunkRenderer {
           ctx.fillRect(dx, dy, TILE_SIZE, TILE_SIZE);
         }
 
-        // 2. Foreground block (skip rotating kinetic wheels that are drawn dynamically on top)
         if (fgId !== ID.AIR) {
           const sx = (fgDef.id % ATLAS_COLS) * TILE_SIZE;
           const sy = Math.floor(fgDef.id / ATLAS_COLS) * TILE_SIZE;
@@ -117,14 +147,12 @@ export class ChunkRenderer {
             fgDef.pattern === 'water_wheel' ||
             fgDef.pattern === 'crushing_wheel'
           ) {
-            // Static subtle shadow mount behind animated wheel
             ctx.fillStyle = 'rgba(0,0,0,0.18)';
             ctx.fillRect(dx + 6, dy + 6, 4, 4);
           } else {
             drawShapedTile(ctx, atlas, fgDef, meta, sx, sy, dx, dy, TILE_SIZE);
           }
 
-          // Fluid level clipping
           if (fgDef.shape === 'fluid') {
             const level = Math.max(1, (meta >> 3) & 7);
             if (level < 7) {
@@ -133,7 +161,6 @@ export class ChunkRenderer {
             }
           }
 
-          // Subtle underground depth shade
           const wy = chunk.cy * CHUNK_SIZE + ly;
           if (wy > 102 && fgDef.light === 0 && fgDef.shape !== 'fluid') {
             const shade = Math.min(0.36, (wy - 102) * 0.005);
@@ -174,15 +201,15 @@ export class ChunkRenderer {
   ): void {
     this.frameIndex++;
     const atlas = getTextureAtlas();
-    const tilePx = Math.round(32 * state.zoom); // 32 CSS px per block at 1.0x zoom
+    const tilePx = Math.round(32 * state.zoom);
 
     const halfW = viewportW * 0.5;
     const halfH = viewportH * 0.5;
     const worldToScreenX = (wx: number) => halfW + (wx - state.cameraX) * tilePx;
     const worldToScreenY = (wy: number) => halfH + (wy - state.cameraY) * tilePx;
 
-    // 1. Dynamic Biome Sky & Day/Night Cycle
-    this.drawSky(ctx, viewportW, viewportH, world, state);
+    // 1. Dynamic Dawn/Day/Dusk/Starlit-Night Sky + 2 Parallax Mountain Layers + Clouds
+    this.drawSkyAndParallax(ctx, viewportW, viewportH, world, state);
 
     // 2. Visible Chunk Loop (OffscreenCanvas blit)
     const minTileX = Math.floor(state.cameraX - halfW / tilePx) - 1;
@@ -221,7 +248,7 @@ export class ChunkRenderer {
 
     if (this.frameIndex % 30 === 0) this.evictOldChunks();
 
-    // 3. Dynamic Create Kinetic Blocks, Super Glue Overlay & Glows
+    // 3. Dynamic Create Kinetic Blocks, Super Glue Overlay, Glows & World Network Badges
     this.drawDynamicWorldOverlay(
       ctx,
       atlas,
@@ -262,10 +289,19 @@ export class ChunkRenderer {
     // 5b. Mod Overlays (Create+ Chain Conveyors/Trains, Mekanism Lasers)
     state.onRenderModOverlays?.(ctx, tilePx, worldToScreenX, worldToScreenY);
 
-    // 6. Player Character
-    this.drawPlayer(ctx, player, tilePx, worldToScreenX, worldToScreenY, state.gogglesOn, state.toolMode);
+    // 6. Player Character (Walk, Jump & Mining Arm-Swing Animations)
+    this.drawPlayer(
+      ctx,
+      player,
+      tilePx,
+      worldToScreenX,
+      worldToScreenY,
+      state.gogglesOn,
+      state.toolMode,
+      state.miningActive,
+    );
 
-    // 7. Particles (Steam, Overstressed Smoke, Sparks, Block Chips)
+    // 7. Particles
     for (const p of kinetics.particles) {
       const sx = worldToScreenX(p.x);
       const sy = worldToScreenY(p.y);
@@ -276,7 +312,7 @@ export class ChunkRenderer {
     }
     ctx.globalAlpha = 1;
 
-    // 8. Hover Selection & Placement Preview + Mining Cracks
+    // 8. Green/Red Valid/Invalid Ghost Placement Preview & Hover Outline + Mining Cracks
     if (state.hoverTile) {
       const hx = worldToScreenX(state.hoverTile.x);
       const hy = worldToScreenY(state.hoverTile.y);
@@ -285,9 +321,11 @@ export class ChunkRenderer {
         const b = getBlock(state.selectedBlockId);
         const asx = (b.id % ATLAS_COLS) * TILE_SIZE;
         const asy = Math.floor(b.id / ATLAS_COLS) * TILE_SIZE;
-        ctx.globalAlpha = 0.45;
+        ctx.globalAlpha = 0.52;
         drawShapedTile(ctx, atlas, b, state.placeMeta, asx, asy, hx, hy, tilePx);
         ctx.globalAlpha = 1;
+        ctx.fillStyle = state.canPlaceGhost ? 'rgba(84, 209, 122, 0.24)' : 'rgba(228, 87, 79, 0.28)';
+        ctx.fillRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
       }
 
       ctx.strokeStyle =
@@ -295,9 +333,15 @@ export class ChunkRenderer {
           ? '#f2c144'
           : state.toolMode === 'glue'
             ? '#79eb6a'
-            : state.layerMode === 'bg'
-              ? '#e38252'
-              : 'rgba(255, 255, 255, 0.85)';
+            : state.toolMode === 'configurator'
+              ? '#5fd6f5'
+              : state.toolMode === 'place' && state.selectedBlockId > 0
+                ? state.canPlaceGhost
+                  ? '#54d17a'
+                  : '#e4574f'
+                : state.layerMode === 'bg'
+                  ? '#e38252'
+                  : 'rgba(255, 255, 255, 0.85)';
       ctx.lineWidth = 2;
       ctx.strokeRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
     }
@@ -308,7 +352,7 @@ export class ChunkRenderer {
       const p = Math.min(1, state.miningTarget.progress);
       ctx.fillStyle = `rgba(0, 0, 0, ${(p * 0.45).toFixed(2)})`;
       ctx.fillRect(mx, my, tilePx, tilePx);
-      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.78)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(mx + tilePx * 0.5, my + tilePx * 0.5);
@@ -324,7 +368,7 @@ export class ChunkRenderer {
     }
   }
 
-  private drawSky(
+  private drawSkyAndParallax(
     ctx: CanvasRenderingContext2D,
     w: number,
     h: number,
@@ -332,45 +376,172 @@ export class ChunkRenderer {
     state: RenderContextState,
   ): void {
     const biome = world.getBiomeAt(Math.floor(state.cameraX));
-    // Daylight curve: 0.25 = bright noon, 0.75 = starlit night
-    const sunFactor = Math.max(0, Math.min(1, 0.55 + Math.sin(state.dayTime * Math.PI * 2) * 0.65));
+    const dt = state.dayTime; // 0=dawn, 0.25=noon, 0.5=dusk, 0.75=midnight
+    const sunElev = Math.sin(dt * Math.PI * 2); // +1 noon, -1 midnight
+    const sunFactor = Math.max(0, Math.min(1, 0.52 + sunElev * 0.65));
+
+    const isDawn = dt < 0.1 || dt > 0.94;
+    const isDusk = dt > 0.43 && dt < 0.58;
+    const isNight = sunFactor < 0.34;
 
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-    if (sunFactor > 0.35) {
+    if (isNight) {
+      grad.addColorStop(0, '#070c18');
+      grad.addColorStop(0.6, '#132038');
+      grad.addColorStop(1, '#121722');
+    } else if (isDawn) {
+      grad.addColorStop(0, '#2a3d66');
+      grad.addColorStop(0.55, '#c97b63');
+      grad.addColorStop(0.85, '#f2b880');
+      grad.addColorStop(1, '#262938');
+    } else if (isDusk) {
+      grad.addColorStop(0, '#212b4f');
+      grad.addColorStop(0.52, '#b5524c');
+      grad.addColorStop(0.84, '#eb9852');
+      grad.addColorStop(1, '#1f2230');
+    } else {
       grad.addColorStop(0, biome.skyTop);
       grad.addColorStop(0.75, biome.skyBottom);
-      grad.addColorStop(1, '#1c2430');
-    } else {
-      grad.addColorStop(0, '#0a101c');
-      grad.addColorStop(0.7, '#1b2840');
-      grad.addColorStop(1, '#14181f');
+      grad.addColorStop(1, '#1d2633');
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Sun / Moon disc
-    const celestialX = w * ((state.dayTime + 0.25) % 1);
-    const celestialY = h * (0.28 - Math.sin(state.dayTime * Math.PI * 2) * 0.16);
-    ctx.fillStyle = sunFactor > 0.35 ? '#fff1b3' : '#d8e4f5';
-    ctx.beginPath();
-    ctx.arc(celestialX, celestialY, sunFactor > 0.35 ? 24 : 17, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Parallax fluffy pixel clouds
-    const cloudOffset = (state.cameraX * 5 + this.frameIndex * 0.18) % (w + 260);
-    ctx.fillStyle = sunFactor > 0.35 ? 'rgba(255,255,255,0.42)' : 'rgba(180,200,235,0.14)';
-    for (let i = 0; i < 6; i++) {
-      const cx = ((i * 250 - cloudOffset) % (w + 260) + (w + 260)) % (w + 260) - 130;
-      const cy = 48 + (i % 3) * 34;
-      ctx.fillRect(cx, cy, 86, 18);
-      ctx.fillRect(cx + 16, cy - 10, 52, 12);
+    // Twinkling stars during Night / Twilight
+    const starAlpha = Math.max(0, Math.min(1, (0.45 - sunFactor) * 2.2));
+    if (starAlpha > 0.04) {
+      const t = this.frameIndex * 0.05;
+      for (const s of STARS) {
+        const tw = 0.5 + 0.5 * Math.sin(t + s.phase);
+        ctx.fillStyle = `rgba(235, 244, 255, ${(starAlpha * (0.45 + tw * 0.55)).toFixed(2)})`;
+        ctx.fillRect(s.nx * w, s.ny * h, s.size, s.size);
+      }
     }
 
-    // Subtle night tint when low sunFactor
-    if (sunFactor < 0.5) {
-      ctx.fillStyle = `rgba(8, 13, 24, ${((0.5 - sunFactor) * 0.55).toFixed(2)})`;
+    // Sun (with soft golden glow) or Moon (with crisp lunar halo)
+    const celestialX = w * ((dt + 0.25) % 1);
+    const celestialY = h * (0.28 - sunElev * 0.17);
+    if (!isNight) {
+      const sunR = isDawn || isDusk ? 46 : 40;
+      const halo = ctx.createRadialGradient(celestialX, celestialY, 10, celestialX, celestialY, sunR * 2);
+      halo.addColorStop(0, isDawn || isDusk ? 'rgba(255, 186, 110, 0.55)' : 'rgba(255, 245, 190, 0.45)');
+      halo.addColorStop(1, 'rgba(255, 230, 150, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(celestialX, celestialY, sunR * 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isDawn || isDusk ? '#ffd28a' : '#fff4bd';
+      ctx.beginPath();
+      ctx.arc(celestialX, celestialY, 22, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const moonHalo = ctx.createRadialGradient(celestialX, celestialY, 8, celestialX, celestialY, 54);
+      moonHalo.addColorStop(0, 'rgba(190, 220, 255, 0.42)');
+      moonHalo.addColorStop(1, 'rgba(160, 200, 255, 0)');
+      ctx.fillStyle = moonHalo;
+      ctx.beginPath();
+      ctx.arc(celestialX, celestialY, 54, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#e4eefc';
+      ctx.beginPath();
+      ctx.arc(celestialX, celestialY, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft drifting clouds
+    const cloudOffset = (state.cameraX * 4.5 + this.frameIndex * 0.16) % (w + 260);
+    ctx.fillStyle = isNight
+      ? 'rgba(170, 195, 235, 0.12)'
+      : isDawn || isDusk
+        ? 'rgba(255, 208, 178, 0.34)'
+        : 'rgba(255, 255, 255, 0.42)';
+    for (let i = 0; i < 6; i++) {
+      const cx = (((i * 250 - cloudOffset) % (w + 260)) + (w + 260)) % (w + 260) - 130;
+      const cy = 44 + (i % 3) * 32;
+      ctx.fillRect(cx, cy, 88, 17);
+      ctx.fillRect(cx + 16, cy - 10, 52, 11);
+    }
+
+    // Two Soft Parallax Mountain / Hill Layers (only visible above underground depths)
+    const verticalOffset = Math.max(-140, Math.min(180, (92 - state.cameraY) * 3.5));
+    const horizonBase = h * 0.68 + verticalOffset;
+    if (horizonBase < h + 140) {
+      // Layer 1: Distant Mountain Peaks (slow parallax 0.12)
+      ctx.fillStyle = isNight
+        ? 'rgba(18, 28, 46, 0.78)'
+        : isDawn || isDusk
+          ? 'rgba(72, 54, 78, 0.56)'
+          : 'rgba(64, 90, 116, 0.42)';
+      this.drawParallaxRidge(ctx, w, h, horizonBase - 34, state.cameraX * 3.2, 62, 130, 0.0085);
+
+      // Layer 2: Closer Soft Hills (medium parallax 0.28)
+      ctx.fillStyle = isNight
+        ? 'rgba(14, 22, 34, 0.86)'
+        : isDawn || isDusk
+          ? 'rgba(48, 44, 62, 0.68)'
+          : 'rgba(46, 72, 82, 0.52)';
+      this.drawParallaxRidge(ctx, w, h, horizonBase + 6, state.cameraX * 7.8, 38, 92, 0.013);
+    }
+
+    // Subtle atmospheric night tint
+    if (sunFactor < 0.46) {
+      ctx.fillStyle = `rgba(7, 12, 22, ${((0.46 - sunFactor) * 0.45).toFixed(2)})`;
       ctx.fillRect(0, 0, w, h);
     }
+  }
+
+  private drawParallaxRidge(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    baseY: number,
+    scrollX: number,
+    amp1: number,
+    stepPx: number,
+    freq: number,
+  ): void {
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    const cols = Math.ceil(w / 28) + 2;
+    for (let i = 0; i <= cols; i++) {
+      const sx = i * 28;
+      const wx = sx + scrollX;
+      const y =
+        baseY -
+        Math.abs(Math.sin(wx * freq)) * amp1 -
+        Math.sin(wx * (freq * 0.47) + stepPx) * (amp1 * 0.45);
+      ctx.lineTo(sx, y);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawNetworkPill(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    topY: number,
+    text: string,
+    borderColor: string,
+    textColor: string,
+  ): void {
+    ctx.font = '700 9px monospace';
+    const tw = ctx.measureText(text).width;
+    const pw = tw + 10;
+    const ph = 14;
+    const x = Math.round(cx - pw * 0.5);
+    const y = Math.round(topY - ph);
+    ctx.fillStyle = 'rgba(13, 17, 24, 0.86)';
+    ctx.fillRect(x, y, pw, ph);
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, pw, ph);
+    ctx.fillStyle = textColor;
+    ctx.textAlign = 'center';
+    ctx.fillText(text, cx, y + 10);
+    ctx.textAlign = 'left';
   }
 
   private drawDynamicWorldOverlay(
@@ -388,6 +559,8 @@ export class ChunkRenderer {
     state: RenderContextState,
   ): void {
     const tNow = this.frameIndex * 0.04;
+    const drawOverlayBadges = state.gogglesOn && state.zoom >= 0.82;
+    let badgeBudget = 16; // Keep canvas ultra crisp & 60 FPS
 
     for (let wy = minY; wy <= maxY; wy++) {
       for (let wx = minX; wx <= maxX; wx++) {
@@ -397,7 +570,7 @@ export class ChunkRenderer {
         const sx = worldToScreenX(wx);
         const sy = worldToScreenY(wy);
 
-        // Animated rotating wheels (Cogwheel, Large Cogwheel, Water Wheel, Crushing Wheel)
+        // Animated rotating wheels
         if (
           def.pattern === 'cog' ||
           def.pattern === 'large_cog' ||
@@ -418,7 +591,7 @@ export class ChunkRenderer {
           ctx.restore();
         }
 
-        // Mechanical Press animated ram plunging onto depot/belt
+        // Mechanical Press animated ram
         if (id === ID.MECHANICAL_PRESS) {
           const node = kinetics.getNode(wx, wy);
           if (node && node.workProgress > 0) {
@@ -445,7 +618,7 @@ export class ChunkRenderer {
         if (id === ID.MECHANICAL_BELT) {
           const node = kinetics.getNode(wx, wy);
           if (node && node.effectiveRpm !== 0) {
-            const offset = ((node.angle * 4) % 1 + 1) % 1;
+            const offset = (((node.angle * 4) % 1) + 1) % 1;
             ctx.fillStyle = '#d9a441';
             const bx = sx + offset * tilePx * 0.75;
             ctx.fillRect(bx, sy + tilePx * 0.22, tilePx * 0.18, tilePx * 0.1);
@@ -461,7 +634,7 @@ export class ChunkRenderer {
           ctx.fillRect(sx, sy, tilePx, tilePx);
         }
 
-        // Warm dynamic light halo for Torches, Lanterns, Blaze Burners, Magma
+        // Warm dynamic light halo
         if (def.light >= 10) {
           const r = tilePx * (1.8 + def.light * 0.08);
           const glow = ctx.createRadialGradient(
@@ -478,13 +651,49 @@ export class ChunkRenderer {
           ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
         }
 
-        // Super Glue highlight outline when using Glue tool or Wrench near Airship
+        // Super Glue highlight outline
         if (world.getGlue(wx, wy) === 1 && (state.toolMode === 'glue' || state.toolMode === 'wrench')) {
           ctx.strokeStyle = 'rgba(118, 240, 108, 0.9)';
           ctx.fillStyle = 'rgba(118, 240, 108, 0.16)';
           ctx.lineWidth = 1.5;
           ctx.fillRect(sx + 1, sy + 1, tilePx - 2, tilePx - 2);
           ctx.strokeRect(sx + 1, sy + 1, tilePx - 2, tilePx - 2);
+        }
+
+        // World-Space Network Overlay Badges (Create RPM/SU, Mekanism FE, AE2/RS Channels)
+        if (drawOverlayBadges && badgeBudget > 0) {
+          if (kNode && (def.kinetic?.role === 'generator' || def.kinetic?.role === 'machine')) {
+            badgeBudget--;
+            const label = kNode.overstressed
+              ? 'OVR!'
+              : `${Math.abs(Math.round(kNode.effectiveRpm))} RPM`;
+            this.drawNetworkPill(
+              ctx,
+              sx + tilePx * 0.5,
+              sy - 2,
+              label,
+              kNode.overstressed ? '#e4574f' : '#e0ab44',
+              kNode.overstressed ? '#ffa8a2' : '#ffe6ad',
+            );
+          } else if (
+            state.networkHud &&
+            def.mekanism &&
+            (def.mekanism.role === 'generator' || def.mekanism.role === 'storage' || def.mekanism.role === 'reactor')
+          ) {
+            badgeBudget--;
+            const label = `${formatCompactNum(state.networkHud.feStored)} FE`;
+            this.drawNetworkPill(ctx, sx + tilePx * 0.5, sy - 2, label, '#4ce067', '#b8ffd0');
+          } else if (
+            state.networkHud &&
+            def.storage &&
+            (def.storage.role === 'controller' || def.storage.role === 'terminal')
+          ) {
+            badgeBudget--;
+            const label = state.networkHud.channelModeAE2
+              ? `${state.networkHud.channelsUsed}/${state.networkHud.channelsMax} CH`
+              : 'ME/RS';
+            this.drawNetworkPill(ctx, sx + tilePx * 0.5, sy - 2, label, '#7b68ee', '#d6d0ff');
+          }
         }
       }
     }
@@ -498,7 +707,6 @@ export class ChunkRenderer {
     worldToScreenX: (wx: number) => number,
     worldToScreenY: (wy: number) => number,
   ): void {
-    // Subtle aura under flying contraption
     const cx = worldToScreenX(ent.x + (ent.minRx + ent.maxRx + 1) * 0.5);
     const cy = worldToScreenY(ent.y + (ent.minRy + ent.maxRy + 1) * 0.5);
     const rad = Math.max(ent.maxRx - ent.minRx + 2, ent.maxRy - ent.minRy + 2) * tilePx * 0.6;
@@ -542,20 +750,10 @@ export class ChunkRenderer {
       }
     }
 
-    // Dynamic vehicle badge over helm / physics assembler
     const hx = worldToScreenX(ent.x + 0.5);
     const hy = worldToScreenY(ent.y - 0.35);
     const label = ent.hasBorehead ? 'TUNNELIER' : ent.hasOffroadWheels ? 'ROVER' : ent.hasLevitite ? 'LEVITITE' : 'DIRIGEABLE';
-    ctx.fillStyle = 'rgba(18, 22, 28, 0.78)';
-    ctx.fillRect(hx - 30, hy - 11, 60, 14);
-    ctx.strokeStyle = ent.hasLevitite ? '#b875ff' : '#d9a441';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(hx - 30, hy - 11, 60, 14);
-    ctx.fillStyle = '#ffe4a3';
-    ctx.font = '700 9px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, hx, hy - 1);
-    ctx.textAlign = 'left';
+    this.drawNetworkPill(ctx, hx, hy, label, ent.hasLevitite ? '#b875ff' : '#d9a441', '#ffe4a3');
   }
 
   private drawPlayer(
@@ -565,69 +763,100 @@ export class ChunkRenderer {
     worldToScreenX: (wx: number) => number,
     worldToScreenY: (wy: number) => number,
     gogglesOn: boolean,
-    toolMode: 'mine' | 'place' | 'wrench' | 'glue',
+    toolMode: ToolMode,
+    miningActive: boolean,
   ): void {
     const px = worldToScreenX(p.x);
     const py = worldToScreenY(p.y);
-    const u = tilePx / 16; // 1 pixel unit
+    const u = tilePx / 16;
 
-    const swing = Math.sin(p.walkPhase) * 3.2 * u;
+    const inAir = !p.onGround;
+    const walkSwing = inAir ? 0 : Math.sin(p.walkPhase) * 3.4 * u;
+    const bodyBob = inAir ? -1.2 * u : Math.abs(Math.sin(p.walkPhase)) * 0.7 * u;
 
     ctx.save();
     ctx.translate(px, py);
 
-    // Shadow on ground
+    // Ground shadow
     if (p.onGround) {
       ctx.fillStyle = 'rgba(0,0,0,0.28)';
       ctx.fillRect(-5 * u, -1 * u, 10 * u, 2 * u);
     }
 
-    // Legs (dark leather boots & trousers)
+    // Legs (animated walk cycle or airborne jump tuck)
     ctx.fillStyle = '#2d394f';
-    ctx.fillRect(-3.5 * u + swing * 0.5, -10 * u, 3 * u, 10 * u);
-    ctx.fillStyle = '#3a4a66';
-    ctx.fillRect(0.5 * u - swing * 0.5, -10 * u, 3 * u, 10 * u);
+    if (inAir) {
+      ctx.fillRect(-4.2 * u, -9.5 * u, 3 * u, 8.2 * u);
+      ctx.fillStyle = '#3a4a66';
+      ctx.fillRect(1.2 * u, -11.2 * u, 3 * u, 8.2 * u);
+    } else {
+      ctx.fillRect(-3.5 * u + walkSwing * 0.5, -10 * u, 3 * u, 10 * u);
+      ctx.fillStyle = '#3a4a66';
+      ctx.fillRect(0.5 * u - walkSwing * 0.5, -10 * u, 3 * u, 10 * u);
+    }
 
     // Torso (Create Engineer apron + brass buckle)
     ctx.fillStyle = '#8c5a32';
-    ctx.fillRect(-4.5 * u, -20 * u, 9 * u, 10 * u);
+    ctx.fillRect(-4.5 * u, -20 * u - bodyBob, 9 * u, 10 * u);
     ctx.fillStyle = '#3d4c5c';
-    ctx.fillRect(-4.5 * u, -20 * u, 9 * u, 3 * u);
+    ctx.fillRect(-4.5 * u, -20 * u - bodyBob, 9 * u, 3 * u);
     ctx.fillStyle = '#e0b143';
-    ctx.fillRect(-1.5 * u, -12 * u, 3 * u, 2 * u);
+    ctx.fillRect(-1.5 * u, -12 * u - bodyBob, 3 * u, 2 * u);
 
     // Head
     ctx.fillStyle = '#e8be96';
-    ctx.fillRect(-4 * u, -27.5 * u, 8 * u, 7.5 * u);
-    // Hair / Engineer Cap
+    ctx.fillRect(-4 * u, -27.5 * u - bodyBob, 8 * u, 7.5 * u);
+    // Engineer Cap
     ctx.fillStyle = '#4a321f';
-    ctx.fillRect(-4.2 * u, -28.2 * u, 8.4 * u, 2.8 * u);
+    ctx.fillRect(-4.2 * u, -28.2 * u - bodyBob, 8.4 * u, 2.8 * u);
 
     // Eyes
     const eyeX = p.facing === 1 ? 1 * u : -3 * u;
     ctx.fillStyle = '#1b1d24';
-    ctx.fillRect(eyeX, -24.2 * u, 1.8 * u, 1.8 * u);
+    ctx.fillRect(eyeX, -24.2 * u - bodyBob, 1.8 * u, 1.8 * u);
 
     // Engineer's Brass Goggles
     if (gogglesOn) {
       ctx.fillStyle = '#d9a441';
-      ctx.fillRect(-4.4 * u, -25.6 * u, 8.8 * u, 2.4 * u);
+      ctx.fillRect(-4.4 * u, -25.6 * u - bodyBob, 8.8 * u, 2.4 * u);
       ctx.fillStyle = '#6fe6ff';
-      ctx.fillRect(p.facing === 1 ? 0.2 * u : -3.4 * u, -25.1 * u, 3.2 * u, 1.5 * u);
+      ctx.fillRect(p.facing === 1 ? 0.2 * u : -3.4 * u, -25.1 * u - bodyBob, 3.2 * u, 1.5 * u);
     }
 
-    // Front Arm + Held Tool indicator
-    const armX = p.facing === 1 ? 2.5 * u : -5.5 * u;
-    ctx.fillStyle = '#734a28';
-    ctx.fillRect(armX, -19 * u - swing * 0.3, 3 * u, 8.5 * u);
+    // Front Arm with Jump Raise & Mining Swing Pivot
+    const pivotX = p.facing === 1 ? 3.5 * u : -3.5 * u;
+    const pivotY = -18.5 * u - bodyBob;
+    let armAngle = inAir ? -0.55 * p.facing : -walkSwing * 0.06 * p.facing;
+    if (miningActive) {
+      armAngle = (-0.95 + Math.sin(this.frameIndex * 0.48) * 0.85) * p.facing;
+    }
 
-    if (toolMode === 'wrench') {
+    ctx.save();
+    ctx.translate(pivotX, pivotY);
+    ctx.rotate(armAngle);
+    ctx.fillStyle = '#734a28';
+    ctx.fillRect(-1.5 * u, 0, 3 * u, 8.5 * u);
+
+    // Held Tool Visual
+    if (miningActive) {
+      // Pickaxe handle + steel head
+      ctx.fillStyle = '#7b532d';
+      ctx.fillRect(0.4 * u * p.facing, 4.8 * u, 7.2 * u * p.facing, 1.5 * u);
+      ctx.fillStyle = '#cfd9e6';
+      ctx.fillRect(5.8 * u * p.facing, 2.5 * u, 2.2 * u * p.facing, 6.2 * u);
+    } else if (toolMode === 'wrench') {
       ctx.fillStyle = '#e0b143';
-      ctx.fillRect(armX + p.facing * 2.5 * u, -15 * u, 5 * u * p.facing, 2 * u);
+      ctx.fillRect(0.5 * u * p.facing, 5.2 * u, 5.5 * u * p.facing, 2.1 * u);
     } else if (toolMode === 'glue') {
       ctx.fillStyle = '#6ce660';
-      ctx.fillRect(armX + p.facing * 2 * u, -15 * u, 3 * u, 4 * u);
+      ctx.fillRect(0.5 * u * p.facing, 4.6 * u, 3.2 * u * p.facing, 4.2 * u);
+    } else if (toolMode === 'configurator') {
+      ctx.fillStyle = '#384654';
+      ctx.fillRect(0.5 * u * p.facing, 5.0 * u, 5.2 * u * p.facing, 1.8 * u);
+      ctx.fillStyle = '#5fd6f5';
+      ctx.fillRect(4.8 * u * p.facing, 4.6 * u, 2.0 * u * p.facing, 2.6 * u);
     }
+    ctx.restore();
 
     ctx.restore();
   }

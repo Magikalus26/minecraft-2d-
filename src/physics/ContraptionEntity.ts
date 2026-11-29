@@ -26,6 +26,7 @@ export interface SerializedContraption {
   vx: number;
   vy: number;
   hoverLock: boolean;
+  drillsEnabled?: boolean;
   blocks: ContraptionBlock[];
 }
 
@@ -45,6 +46,7 @@ export class ContraptionEntity {
   public vx = 0;
   public vy = 0;
   public hoverLock = true;
+  public drillsEnabled = true;
   public blocks: ContraptionBlock[];
 
   // Derived physical properties
@@ -142,6 +144,11 @@ export class ContraptionEntity {
 
   public getThrustPercent(): number {
     return Math.min(200, Math.round((this.thrustPower / Math.max(1, this.totalMass * 0.4)) * 100));
+  }
+
+  public getPitchDeg(): number {
+    const raw = -this.vy * 2.4 + this.cogX * 0.65;
+    return Math.max(-25, Math.min(25, Math.round(raw)));
   }
 
   /**
@@ -365,6 +372,7 @@ export class ContraptionEntity {
     onMineBlock: (blockId: number, wx: number, wy: number) => void,
     onEmitParticle: (x: number, y: number, color: string, vx: number, vy: number) => void,
   ): void {
+    if (!this.drillsEnabled) return;
     const dirX = Math.abs(this.vx) > 0.15 ? Math.sign(this.vx) : 1;
     for (const cb of this.blocks) {
       const def = getBlock(cb.blockId);
@@ -447,6 +455,7 @@ export class ContraptionEntity {
       vx: this.vx,
       vy: this.vy,
       hoverLock: this.hoverLock,
+      drillsEnabled: this.drillsEnabled,
       blocks: this.blocks.map((b) => ({ ...b })),
     };
   }
@@ -456,6 +465,7 @@ export class ContraptionEntity {
     ent.vx = data.vx;
     ent.vy = data.vy;
     ent.hoverLock = data.hoverLock;
+    ent.drillsEnabled = data.drillsEnabled ?? true;
     return ent;
   }
 }
