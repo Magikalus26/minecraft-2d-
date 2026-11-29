@@ -115,41 +115,9 @@ export const UNIVERSES: UniverseDef[] = [
   },
 ];
 
-const RS_KEYS = new Set<string>([
-  'me_controller',
-  'me_drive',
-  'cell_1k',
-  'cell_4k',
-  'cell_16k',
-  'cell_64k',
-  'cell_fluid_1k',
-  'cell_fluid_4k',
-  'cell_fluid_16k',
-  'cell_fluid_64k',
-  'storage_bus',
-  'me_standard_cable',
-  'me_grid',
-  'me_crafting_grid',
-  'me_fluid_grid',
-  'me_wireless_access',
-  'portable_wireless_grid',
-  'me_pattern_grid',
-  'blank_pattern',
-  'crafter_iron',
-  'crafter_gold',
-  'crafter_diamond',
-  'crafter_netherite',
-  'import_bus',
-  'export_bus',
-  'formation_plane',
-  'annihilation_plane',
-  'me_level_emitter',
-  'card_speed',
-  'card_stack',
-  'card_regulator',
-  'upgrade_silk_touch',
-  'upgrade_fortune',
-]);
+export function isRefinedStorageKey(k: string): boolean {
+  return k.startsWith('rs_') || k.startsWith('crafter_');
+}
 
 export function getPrimaryUniverse(b: BlockDef): UniverseDef {
   const k = b.key;
@@ -160,10 +128,10 @@ export function getPrimaryUniverse(b: BlockDef): UniverseDef {
     return UNIVERSES[3]; // Mekanism
   }
   if (b.category === 'storage' || k === 'skystone' || k === 'certus_quartz_ore' || k === 'charged_certus_ore') {
-    if (k.startsWith('crafter_') || k === 'me_standard_cable' || k === 'card_regulator' || k === 'upgrade_silk_touch' || k === 'upgrade_fortune') {
-      return UNIVERSES[5]; // RS
+    if (isRefinedStorageKey(k)) {
+      return UNIVERSES[5]; // Refined Storage
     }
-    return UNIVERSES[4]; // AE2
+    return UNIVERSES[4]; // Applied Energistics 2
   }
   if (
     b.category === 'create' ||
@@ -232,7 +200,7 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k === 'encased_fan' ||
         k.includes('crafter') ||
         k === 'mechanical_assembler' ||
-        b.shape === 'item' && (k.endsWith('_sheet') || k.startsWith('crushed_') || k === 'andesite_alloy' || k === 'precision_mechanism' || k === 'electron_tube')
+        (b.shape === 'item' && (k.endsWith('_sheet') || k.startsWith('crushed_') || k === 'andesite_alloy' || k === 'precision_mechanism' || k === 'electron_tube'))
       );
     }
     if (subCat === 'harvest_contraption') {
@@ -351,6 +319,7 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k.endsWith('_tier_installer') ||
         b.category === 'natural' ||
         k.endsWith('_ingot') ||
+        k.endsWith('_dust') ||
         k.endsWith('_alloy') ||
         k.endsWith('_circuit')
       );
@@ -363,19 +332,26 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k === 'chemical_oxidizer' ||
         k === 'rotary_condensentrator' ||
         k.includes('_tank') ||
-        k === 'hdpe_pellet' ||
+        k.startsWith('hdpe_') ||
         k === 'bio_fuel' ||
-        k.includes('fluorite')
+        k.includes('fluorite') ||
+        k.endsWith('_fluid')
       );
     }
     if (subCat === 'nuclear_antimatter') {
       return (
-        k === 'thermal_evaporation_plant' ||
-        k === 'industrial_turbine' ||
+        k.startsWith('thermal_evaporation') ||
+        k.startsWith('boiler_') ||
         k === 'thermoelectric_boiler' ||
-        k === 'fission_reactor' ||
-        k === 'fusion_reactor' ||
-        k === 'sps_casing' ||
+        k.startsWith('turbine_') ||
+        k === 'industrial_turbine' ||
+        k === 'saturating_condenser' ||
+        k.startsWith('fission_') ||
+        k === 'control_rod_assembly' ||
+        k.startsWith('fusion_') ||
+        k === 'laser_focus_matrix' ||
+        k.startsWith('sps_') ||
+        k === 'supercharged_coil' ||
         k === 'isotopic_centrifuge' ||
         k === 'solar_neutron_activator' ||
         k === 'antiprotonic_nucleosynthesizer' ||
@@ -392,7 +368,8 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k.includes('cable') ||
         k.includes('pipe') ||
         k.includes('tube') ||
-        k.includes('logistical') ||
+        k.includes('transporter') ||
+        k === 'logistical_sorter' ||
         k === 'digital_miner' ||
         k.includes('laser') ||
         k.includes('teleporter') ||
@@ -406,8 +383,11 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k === 'atomic_disassembler' ||
         k === 'meka_tool' ||
         k.includes('mekasuit') ||
+        k === 'modification_station' ||
+        k.startsWith('module_') ||
         k === 'configurator' ||
         k === 'geiger_counter' ||
+        k === 'dosimeter' ||
         k === 'hazmat_suit' ||
         k.startsWith('upgrade_')
       );
@@ -416,23 +396,62 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
   }
 
   if (universe === 'ae2') {
-    const prim = getPrimaryUniverse(b).id;
-    if (prim !== 'ae2' && !(prim === 'rs' && b.category === 'storage')) return false;
+    if (getPrimaryUniverse(b).id !== 'ae2') return false;
     if (subCat === 'all') return true;
     if (subCat === 'ae_core_cables') {
-      return k === 'me_controller' || k === 'energy_acceptor' || k === 'dense_energy_cell' || k.includes('cable') || k === 'me_p2p_tunnel';
+      return (
+        k === 'me_controller' ||
+        k === 'energy_acceptor' ||
+        k === 'energy_cell' ||
+        k === 'dense_energy_cell' ||
+        k === 'vibration_chamber' ||
+        k.includes('cable') ||
+        k === 'me_p2p_tunnel' ||
+        k.includes('toggle_bus')
+      );
     }
     if (subCat === 'ae_storage_cells') {
-      return k === 'me_drive' || k === 'me_chest' || k.startsWith('cell_') || k === 'creative_storage_cell' || k === 'storage_bus';
+      return (
+        k === 'me_drive' ||
+        k === 'me_chest' ||
+        k.startsWith('cell_') ||
+        k.startsWith('portable_cell_') ||
+        k === 'creative_storage_cell' ||
+        k === 'storage_bus'
+      );
     }
     if (subCat === 'ae_terminals_wireless') {
-      return k === 'me_grid' || k === 'me_crafting_grid' || k === 'me_fluid_grid' || k.includes('wireless') || k.includes('quantum');
+      return (
+        k === 'me_grid' ||
+        k === 'me_crafting_grid' ||
+        k === 'me_fluid_grid' ||
+        k === 'me_pattern_access_terminal' ||
+        k.includes('wireless') ||
+        k.includes('quantum')
+      );
     }
     if (subCat === 'ae_autocraft_cpu') {
-      return k === 'me_pattern_grid' || k === 'blank_pattern' || k.startsWith('crafter_') || k === 'molecular_assembler' || k.startsWith('crafting_') || k === 'network_tool';
+      return (
+        k === 'me_pattern_grid' ||
+        k === 'blank_pattern' ||
+        k.startsWith('me_pattern_provider') ||
+        k === 'molecular_assembler' ||
+        k.startsWith('crafting_') ||
+        k === 'network_tool'
+      );
     }
     if (subCat === 'ae_buses_auto') {
-      return k === 'import_bus' || k === 'export_bus' || k === 'me_interface' || k === 'formation_plane' || k === 'annihilation_plane' || k === 'me_level_emitter' || k.startsWith('card_') || k.startsWith('upgrade_');
+      return (
+        k === 'import_bus' ||
+        k === 'export_bus' ||
+        k === 'me_interface' ||
+        k === 'formation_plane' ||
+        k === 'annihilation_plane' ||
+        k === 'me_level_emitter' ||
+        k === 'me_storage_monitor' ||
+        k === 'me_conversion_monitor' ||
+        k.startsWith('card_')
+      );
     }
     if (subCat === 'ae_crystals_spatial') {
       return (
@@ -445,29 +464,67 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
         k.startsWith('press_') ||
         k.endsWith('_processor') ||
         k === 'me_inscriber' ||
+        k === 'me_charger' ||
         k.includes('crystal_growth') ||
         k.startsWith('spatial_') ||
         k.includes('matter_') ||
-        k === 'singularity'
+        k === 'singularity' ||
+        k === 'color_applicator' ||
+        k === 'meteorite_compass'
       );
     }
     return true;
   }
 
   if (universe === 'rs') {
-    if (!RS_KEYS.has(k)) return false;
+    if (getPrimaryUniverse(b).id !== 'rs') return false;
     if (subCat === 'all') return true;
     if (subCat === 'rs_core_storage') {
-      return k === 'me_controller' || k === 'me_drive' || k.startsWith('cell_') || k === 'storage_bus' || k === 'me_standard_cable';
+      return (
+        k === 'rs_controller' ||
+        k === 'rs_creative_controller' ||
+        k === 'rs_disk_drive' ||
+        k.startsWith('rs_disk_') ||
+        k.startsWith('rs_fluid_disk_') ||
+        k === 'rs_external_storage' ||
+        k === 'rs_storage_monitor' ||
+        k === 'rs_cable'
+      );
     }
     if (subCat === 'rs_grids_wireless') {
-      return k === 'me_grid' || k === 'me_crafting_grid' || k === 'me_fluid_grid' || k === 'me_wireless_access' || k === 'portable_wireless_grid';
+      return (
+        k === 'rs_grid' ||
+        k === 'rs_crafting_grid' ||
+        k === 'rs_fluid_grid' ||
+        k === 'rs_wireless_transmitter' ||
+        k === 'rs_range_upgrade' ||
+        k.startsWith('rs_wireless_') ||
+        k === 'rs_portable_grid'
+      );
     }
     if (subCat === 'rs_autocraft') {
-      return k === 'me_pattern_grid' || k === 'blank_pattern' || k.startsWith('crafter_');
+      return (
+        k === 'rs_pattern_grid' ||
+        k === 'rs_pattern' ||
+        k === 'rs_crafter' ||
+        k.startsWith('crafter_') ||
+        k === 'rs_crafter_manager' ||
+        k === 'rs_crafting_monitor'
+      );
     }
     if (subCat === 'rs_logistics') {
-      return k === 'import_bus' || k === 'export_bus' || k === 'formation_plane' || k === 'annihilation_plane' || k === 'me_level_emitter' || k.startsWith('card_') || k.startsWith('upgrade_');
+      return (
+        k === 'rs_importer' ||
+        k === 'rs_exporter' ||
+        k === 'rs_interface' ||
+        k === 'rs_constructor' ||
+        k === 'rs_destructor' ||
+        k === 'rs_detector' ||
+        k === 'rs_relay' ||
+        k === 'rs_security_manager' ||
+        k.startsWith('rs_network_') ||
+        k.endsWith('_upgrade')
+      );
     }
     return true;
   }
@@ -475,6 +532,6 @@ export function blockMatchesUniverse(b: BlockDef, universe: UniverseId, subCat: 
   return false;
 }
 
-export function recipeMatchesUniverse(r: CreateRecipe, outBlock: BlockDef, universe: UniverseId, subCat: string): boolean {
+export function recipeMatchesUniverse(_r: CreateRecipe, outBlock: BlockDef, universe: UniverseId, subCat: string): boolean {
   return blockMatchesUniverse(outBlock, universe, subCat);
 }

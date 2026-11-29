@@ -237,6 +237,22 @@ export class InventoryUI {
     return true;
   }
 
+  public tryTransactItems(
+    inputs: Array<{ blockId: number; count: number }>,
+    outId: number,
+    outCount: number,
+  ): boolean {
+    for (const inp of inputs) {
+      if (this.countItem(inp.blockId) < inp.count) return false;
+    }
+    for (const inp of inputs) {
+      this.consumeItem(inp.blockId, inp.count);
+    }
+    this.addItem(outId, outCount);
+    this.renderHotbar();
+    return true;
+  }
+
   public isModalOpen(): boolean {
     return (
       !this.modalInv.classList.contains('hidden') ||
@@ -525,7 +541,7 @@ export class InventoryUI {
       'craft-subcats',
       this.craftUniverse,
       this.craftSubCat,
-      'Toutes (131)',
+      `Toutes (${CREATE_RECIPES.length})`,
       (u) => {
         this.craftUniverse = u;
         this.craftSubCat = 'all';
