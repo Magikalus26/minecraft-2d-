@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Create 2D" />
+  <meta name="theme-color" content="#14181d" />
+  <meta name="description" content="Minecraft 2D Sandbox avec moteur cinétique complet du mod Create et dirigeables assemblés bloc par bloc, calibré pour iPhone 16e (60 FPS)." />
+  <title>Minecraft 2D × Create — Kinetic Sandbox</title>
+  <style>
+    /* Critical inline boot CSS — renders on ms 0 before external assets load */
+    html, body { background: #0f1318; margin: 0; padding: 0; width: 100dvw; height: 100dvh; overflow: hidden; }
+    #boot-screen {
+      position: fixed; inset: 0; z-index: 9998;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+      background: radial-gradient(circle at 50% 35%, #1c2430 0%, #0e1218 80%);
+      color: #f4efe6; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      padding: 24px; text-align: center; transition: opacity 0.28s ease;
+    }
+    #boot-screen.boot-done { opacity: 0; pointer-events: none; }
+    .boot-gear {
+      width: 54px; height: 54px; border-radius: 50%;
+      border: 3px solid rgba(217, 164, 65, 0.35); border-top-color: #e6b44c;
+      display: flex; align-items: center; justify-content: center; font-size: 26px; color: #f2c45a;
+      animation: bootSpin 1.4s linear infinite;
+    }
+    @keyframes bootSpin { to { transform: rotate(360deg); } }
+    .boot-title { font-size: 20px; font-weight: 800; letter-spacing: 0.04em; color: #fae0a8; margin: 0; }
+    .boot-sub { font-size: 12px; color: #9ea9b8; margin: 0; }
+    .boot-bar-wrap {
+      width: min(280px, 76vw); height: 10px; border-radius: 999px; overflow: hidden;
+      background: #1d232e; border: 1px solid rgba(217, 164, 65, 0.5);
+    }
+    #boot-bar-fill {
+      width: 12%; height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #b87e1e, #f2c45a);
+      transition: width 0.22s ease;
+    }
+    #boot-status { font-size: 11.5px; font-family: ui-monospace, Menlo, monospace; color: #c7d0dc; min-height: 16px; }
+    #error-overlay {
+      position: fixed; inset: 0; z-index: 9999; display: none;
+      align-items: center; justify-content: center; padding: 18px;
+      background: rgba(10, 12, 16, 0.94); color: #f7ece8;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    }
+    #error-overlay.visible { display: flex; }
+    .err-card {
+      width: min(480px, 94vw); background: #1a1f28; border: 1.5px solid #e2554c;
+      border-radius: 12px; padding: 16px; box-shadow: 0 12px 40px rgba(0,0,0,0.65);
+    }
+    .err-title { font-size: 15px; font-weight: 800; color: #ff9c95; margin: 0 0 8px; }
+    .err-msg {
+      font-size: 11.5px; font-family: ui-monospace, Menlo, monospace; color: #e2e7ef;
+      background: #10141a; padding: 10px; border-radius: 8px; max-height: 40dvh;
+      overflow: auto; white-space: pre-wrap; word-break: break-word; margin-bottom: 12px;
+    }
+    .err-actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .err-btn {
+      padding: 8px 14px; border-radius: 8px; border: 1px solid #d9a441;
+      background: #d9a441; color: #161108; font-weight: 700; font-size: 12px; cursor: pointer;
+    }
+    .err-btn-sec { background: #262e3b; color: #eef2f7; border-color: rgba(255,255,255,0.2); }
+  </style>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- Immediate Boot Screen (confirms engine startup on iOS Safari ms 0) -->
+  <div id="boot-screen" role="status" aria-live="polite">
+    <div class="boot-gear" aria-hidden="true">⚙</div>
+    <p class="boot-title">Minecraft 2D × Create</p>
+    <p class="boot-sub">Moteur Cinétique · 400 Blocs · Dirigeables · iPhone 16e</p>
+    <div class="boot-bar-wrap"><div id="boot-bar-fill"></div></div>
+    <div id="boot-status">Initialisation du moteur WebKit 60 FPS…</div>
+  </div>
+
+  <!-- Lightweight Mobile JS Debug Error Overlay -->
+  <div id="error-overlay" role="alert">
+    <div class="err-card">
+      <div class="err-title">⚠ Erreur de démarrage détectée</div>
+      <pre id="error-details" class="err-msg"></pre>
+      <div class="err-actions">
+        <button class="err-btn err-btn-sec" onclick="document.getElementById('error-overlay').classList.remove('visible')">Masquer</button>
+        <button class="err-btn" onclick="location.reload()">Recharger</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      window.__GAME_BOOTED__ = false;
+      window.__SET_BOOT_PROGRESS__ = function (pct, text) {
+        var fill = document.getElementById('boot-bar-fill');
+        var st = document.getElementById('boot-status');
+        if (fill) fill.style.width = Math.max(5, Math.min(100, pct)) + '%';
+        if (st && text) st.textContent = text;
+      };
+      function showMobileError(title, detail) {
+        var ov = document.getElementById('error-overlay');
+        var pre = document.getElementById('error-details');
+        if (!ov || !pre) return;
+        pre.textContent = (title ? title + '\n\n' : '') + String(detail || 'Erreur inconnue');
+        ov.classList.add('visible');
+      }
+      window.__SHOW_MOBILE_ERROR__ = showMobileError;
+      window.addEventListener('error', function (ev) {
+        var msg = (ev.message || 'Erreur JS') + (ev.filename ? '\n@ ' + ev.filename + ':' + ev.lineno : '');
+        if (ev.error && ev.error.stack) msg += '\n\n' + ev.error.stack;
+        showMobileError('Exception JavaScript', msg);
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        var reason = ev.reason;
+        showMobileError('Promesse rejetée', reason && reason.stack ? reason.stack : String(reason));
+      });
+      // Watchdog: warns clearly if GitHub Pages served raw uncompiled TypeScript
+      setTimeout(function () {
+        if (!window.__GAME_BOOTED__) {
+          showMobileError(
+            'Le module principal ne s\'est pas lancé (délai dépassé).',
+            'Si vous êtes sur GitHub Pages, vérifiez dans Settings > Pages que Source = "GitHub Actions" afin que le build Vite (dist/) soit servi.'
+          );
+        }
+      }, 6500);
+    })();
+  </script>
+
+  <div id="game-root" class="game-root">
+    <!-- Main 60 FPS HTML5 Canvas -->
+    <canvas id="game-canvas" aria-label="Monde Minecraft 2D Create"></canvas>
+
+    <!-- Top Status Bar (Safe-area aware) -->
+    <header id="hud-top" class="hud-top">
+      <div class="hud-telemetry" id="hud-telemetry">
+        <span class="badge badge-fps" id="stat-fps">60 FPS</span>
+        <span class="badge badge-biome" id="stat-biome">Plaines Verdoyantes</span>
+        <span class="badge badge-coords" id="stat-coords">X:0 Y:0</span>
+        <span class="badge badge-time" id="stat-time">Jour 1</span>
+      </div>
+
+      <div class="hud-top-actions">
+        <button id="btn-goggles" class="hud-pill active" title="Lunettes d'ingénieur (RPM / SU)" aria-pressed="true">
+          <span class="pill-icon">◉</span><span class="pill-label">Goggles</span>
+        </button>
+        <button id="btn-ponder" class="hud-pill" title="Manuel visuel Ponder (Create)">
+          <span class="pill-icon">⚙</span><span class="pill-label">Ponder</span>
+        </button>
+        <button id="btn-spawn-airship" class="hud-pill pill-brass" title="Construire un dirigeable modèle à proximité">
+          <span class="pill-icon">✈</span><span class="pill-label">Dirigeable</span>
+        </button>
+        <button id="btn-save" class="hud-pill" title="Sauvegarder le monde">
+          <span class="pill-icon">💾</span><span class="pill-label">Save</span>
+        </button>
+        <button id="btn-menu" class="hud-pill" title="Options & Monde">
+          <span class="pill-icon">☰</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Engineer's Goggles Tooltip Overlay -->
+    <aside id="goggles-tooltip" class="goggles-tooltip hidden" aria-live="polite">
+      <div class="goggles-header">
+        <span id="goggles-title">Engrenage</span>
+        <span id="goggles-badge" class="goggles-badge">OK</span>
+      </div>
+      <div id="goggles-body" class="goggles-body"></div>
+    </aside>
+
+    <!-- Toast Notification Banner -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Left Touch Zone: Virtual Analog Stick -->
+    <div id="touch-left" class="touch-zone touch-left">
+      <div id="joystick-base" class="joystick-base" aria-label="Stick de déplacement">
+        <div class="joystick-ring"></div>
+        <div id="joystick-knob" class="joystick-knob"></div>
+      </div>
+      <button id="btn-jump" class="touch-circle-sm" aria-label="Sauter">▲</button>
+    </div>
+
+    <!-- Right Touch Zone: Contextual Action Cluster -->
+    <div id="touch-right" class="touch-zone touch-right">
+      <div class="action-cluster">
+        <div class="action-row-top">
+          <button id="btn-layer" class="touch-chip" title="Calque Avant / Mur de fond">AVANT</button>
+          <button id="btn-rotate" class="touch-chip" title="Pivoter dalle / escalier / machine">↻ 0°</button>
+        </div>
+        <div class="action-row-mid">
+          <button id="btn-mode-mine" class="touch-mode active" data-mode="mine" title="Miner">⛏</button>
+          <button id="btn-mode-place" class="touch-mode" data-mode="place" title="Poser bloc">▣</button>
+          <button id="btn-mode-wrench" class="touch-mode" data-mode="wrench" title="Clé à molette Create">🔧</button>
+          <button id="btn-mode-glue" class="touch-mode" data-mode="glue" title="Super Glue">🧪</button>
+        </div>
+        <button id="btn-context-action" class="touch-action-main" aria-label="Action contextuelle">
+          <span id="action-main-icon">⛏</span>
+          <span id="action-main-label">MINER</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Airship Piloting HUD (shown when piloting a flying contraption) -->
+    <div id="flight-hud" class="flight-hud hidden">
+      <div class="flight-telemetry">
+        <div class="flight-title">
+          <span>⚙ POSTE DE PILOTAGE</span>
+          <span id="flight-status-tag" class="flight-tag">EN VOL</span>
+        </div>
+        <div class="flight-metrics">
+          <div><span class="m-lbl">ALT</span> <strong id="flight-alt">0m</strong></div>
+          <div><span class="m-lbl">VIT</span> <strong id="flight-spd">0.0</strong></div>
+          <div><span class="m-lbl">MASSE</span> <strong id="flight-mass">0t</strong></div>
+          <div><span class="m-lbl">PORTANCE</span> <strong id="flight-lift">0%</strong></div>
+          <div><span class="m-lbl">POUSSÉE</span> <strong id="flight-thrust">0%</strong></div>
+        </div>
+      </div>
+
+      <div class="flight-controls-left">
+        <button id="btn-flight-up" class="flight-btn flight-btn-lg">▲ ALT +</button>
+        <button id="btn-flight-down" class="flight-btn flight-btn-lg">▼ ALT −</button>
+      </div>
+
+      <div class="flight-controls-right">
+        <div class="flight-lr">
+          <button id="btn-flight-left" class="flight-btn">◄ GAUCHE</button>
+          <button id="btn-flight-right" class="flight-btn">DROITE ►</button>
+        </div>
+        <div class="flight-util">
+          <button id="btn-flight-hover" class="flight-btn flight-btn-accent active">STAB ON</button>
+          <button id="btn-flight-walk" class="flight-btn">PONT</button>
+          <button id="btn-flight-disassemble" class="flight-btn flight-btn-danger">DÉSASSEMBLER</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Touch Hotbar (9 slots + Inventory button) -->
+    <nav id="hud-bottom" class="hud-bottom" aria-label="Barre d'accès rapide">
+      <div id="hotbar-slots" class="hotbar-slots"></div>
+      <button id="btn-inventory" class="hotbar-inv-btn" title="Inventaire, Craft & 400 Blocs">
+        <span class="inv-dots">:::</span>
+        <span class="inv-label">SAC</span>
+      </button>
+    </nav>
+
+    <!-- Modal: Inventory / Crafting / Create Recipes / 400-Block Browser -->
+    <section id="modal-inventory" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inv-modal-title">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h1 id="inv-modal-title">Atelier & Inventaire</h1>
+          <div class="modal-tabs" id="inv-tabs">
+            <button class="tab-btn active" data-tab="inventory">Inventaire</button>
+            <button class="tab-btn" data-tab="craft">Craft & Create</button>
+            <button class="tab-btn" data-tab="catalog">400 Blocs</button>
+          </div>
+          <button id="btn-close-inventory" class="modal-close" aria-label="Fermer">✕</button>
+        </div>
+
+        <!-- Tab: Player Inventory -->
+        <div id="tab-inventory" class="modal-body tab-pane active">
+          <div class="inv-info-bar">
+            <span id="inv-selected-name">Sélectionnez un slot pour l'assigner à la hotbar</span>
+            <button id="btn-refill-kit" class="btn-brass-sm">+ Kit Ingénieur Create</button>
+          </div>
+          <div id="inventory-grid" class="inventory-grid"></div>
+        </div>
+
+        <!-- Tab: Crafting & Create Machine Recipes -->
+        <div id="tab-craft" class="modal-body tab-pane">
+          <div class="craft-filters" id="craft-filters">
+            <button class="filter-chip active" data-station="all">Toutes</button>
+            <button class="filter-chip" data-station="hand">Établi</button>
+            <button class="filter-chip" data-station="press">Presse</button>
+            <button class="filter-chip" data-station="mixer">Mélangeur</button>
+            <button class="filter-chip" data-station="mill">Meule/Broyage</button>
+            <button class="filter-chip" data-station="airship">Dirigeable</button>
+          </div>
+          <div id="craft-list" class="craft-list"></div>
+        </div>
+
+        <!-- Tab: Full 400-Block Registry Browser -->
+        <div id="tab-catalog" class="modal-body tab-pane">
+          <div class="catalog-toolbar">
+            <input id="catalog-search" type="search" placeholder="Rechercher parmi les 400 blocs (ex: cuivre, escalier, engrenage, ballon)..." autocomplete="off" />
+            <div class="catalog-cats" id="catalog-cats">
+              <button class="filter-chip active" data-cat="all">Tous (400)</button>
+              <button class="filter-chip" data-cat="natural">Naturels</button>
+              <button class="filter-chip" data-cat="architectural">Architecture</button>
+              <button class="filter-chip" data-cat="create">Create</button>
+              <button class="filter-chip" data-cat="functional">Fonctionnels</button>
+            </div>
+          </div>
+          <div id="catalog-grid" class="catalog-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modal: Interactive Ponder Guide (Create Visual Manual) -->
+    <section id="modal-ponder" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ponder-title">
+      <div class="modal-panel modal-ponder">
+        <div class="modal-header">
+          <h2 id="ponder-title">⚙ Ponder — Manuel Visuel Create</h2>
+          <button id="btn-close-ponder" class="modal-close" aria-label="Fermer">✕</button>
+        </div>
+        <div class="ponder-layout">
+          <div class="ponder-sidebar" id="ponder-chapters"></div>
+          <div class="ponder-stage">
+            <canvas id="ponder-canvas" width="520" height="270"></canvas>
+            <div id="ponder-caption" class="ponder-caption"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modal: World Options & Controls Help -->
+    <section id="modal-menu" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+      <div class="modal-panel modal-compact">
+        <div class="modal-header">
+          <h2 id="menu-title">Menu & Monde</h2>
+          <button id="btn-close-menu" class="modal-close" aria-label="Fermer">✕</button>
+        </div>
+        <div class="modal-body menu-body">
+          <div class="menu-section">
+            <h3>Gestion du Monde</h3>
+            <div class="menu-row">
+              <label for="input-seed">Graine (Seed)</label>
+              <input id="input-seed" type="text" value="create2026" />
+            </div>
+            <div class="menu-btn-group">
+              <button id="btn-menu-save" class="btn-brass">Sauvegarder (IndexedDB)</button>
+              <button id="btn-menu-new-world" class="btn-iron">Nouveau Monde</button>
+              <button id="btn-menu-demo-factory" class="btn-iron">Générer Usine Create</button>
+              <button id="btn-menu-demo-airship" class="btn-brass">Générer Dirigeable</button>
+            </div>
+          </div>
+
+          <div class="menu-section">
+            <h3>Téléportation Biome (8 Biomes)</h3>
+            <div id="biome-tp-grid" class="biome-tp-grid"></div>
+          </div>
+
+          <div class="menu-section">
+            <h3>Contrôles iPhone 16e & Clavier</h3>
+            <ul class="controls-help">
+              <li><strong>Déplacement :</strong> Stick gauche ou <code>A/D</code> / <code>Q/D</code> + <code>Espace</code></li>
+              <li><strong>Miner / Poser :</strong> Tap sur le monde ou bouton contextuel droit (Clic gauche / droit sur PC)</li>
+              <li><strong>Zoom :</strong> Pincer à 2 doigts (Pinch-to-zoom) ou molette souris</li>
+              <li><strong>Clé à molette (🔧) :</strong> Pivoter machines/escaliers, basculer embrayages, ou <strong>assembler un Dirigeable</strong> sur un Poste de pilotage !</li>
+              <li><strong>Super Glue (🧪) :</strong> Coller des blocs ensemble pour former le châssis d'une Contraption volante.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
