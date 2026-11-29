@@ -1,10 +1,10 @@
 // ============================================================================
-// InventoryUI.ts — 9-Slot Hotbar, Inventory, Crafting, 400-Block Browser & Ponder Guide
+// InventoryUI.ts — 8-Slot Hotbar + 1.5s Universe Toast, Unified 4-Tab Atelier
+// (Sac/Créatif 6 Univers, Craft x1/x10, Machine Active Hook, Ponder par Univers)
 // ============================================================================
 
 import {
   BLOCKS,
-  BlockCategory,
   ID,
   blockId,
   drawBlockIconToCanvas,
@@ -12,12 +12,22 @@ import {
 } from '../blocks/BlockRegistry';
 import { CREATE_RECIPES, CreateRecipe } from '../create/KineticNetwork';
 import { InventorySlotData } from '../world/SaveSystem';
+import {
+  UNIVERSES,
+  UniverseId,
+  blockMatchesUniverse,
+  getPrimaryUniverse,
+  recipeMatchesUniverse,
+} from './UniverseTaxonomy';
 
 export const TOTAL_SLOTS = 36;
-export const HOTBAR_SLOTS = 9;
+export const HOTBAR_SLOTS = 8;
+
+export type AtelierTab = 'sac' | 'craft' | 'machine' | 'ponder';
 
 interface PonderChapter {
   id: string;
+  universe: UniverseId;
   title: string;
   caption: string;
   draw: (ctx: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
@@ -28,32 +38,47 @@ export class InventoryUI {
   public selectedSlot = 0;
 
   private hotbarEl: HTMLElement;
+  private hotbarToastEl: HTMLElement;
+  private hotbarToastTimer: number | null = null;
+
   private modalInv: HTMLElement;
-  private modalPonder: HTMLElement;
   private invGrid: HTMLElement;
   private craftList: HTMLElement;
-  private catalogGrid: HTMLElement;
-  private catalogSearch: HTMLInputElement;
   private selectedNameEl: HTMLElement;
+  private sacSearch: HTMLInputElement;
+  private craftSearch: HTMLInputElement;
 
-  private activeCraftFilter = 'all';
-  private activeCatalogCat: BlockCategory | 'all' = 'all';
-  private activePonderIdx = 0;
+  private activeTab: AtelierTab = 'sac';
+  private sacMode: 'survival' | 'creative' = 'survival';
+  private sacUniverse: UniverseId | 'all' = 'all';
+  private sacSubCat = 'all';
+
+  private craftUniverse: UniverseId | 'all' = 'all';
+  private craftSubCat = 'all';
+
+  private ponderUniverse: UniverseId | 'all' = 'all';
+  private activePonderId = 'kinetic';
   private ponderAnimId: number | null = null;
+
   private onToast: (msg: string, warn?: boolean) => void;
+  private onMachineTabOpened?: () => void;
 
   private ponderChapters: PonderChapter[];
 
-  constructor(onToast: (msg: string, warn?: boolean) => void) {
+  constructor(
+    onToast: (msg: string, warn?: boolean) => void,
+    onMachineTabOpened?: () => void,
+  ) {
     this.onToast = onToast;
+    this.onMachineTabOpened = onMachineTabOpened;
     this.hotbarEl = document.getElementById('hotbar-slots')!;
+    this.hotbarToastEl = document.getElementById('hotbar-toast')!;
     this.modalInv = document.getElementById('modal-inventory')!;
-    this.modalPonder = document.getElementById('modal-ponder')!;
     this.invGrid = document.getElementById('inventory-grid')!;
     this.craftList = document.getElementById('craft-list')!;
-    this.catalogGrid = document.getElementById('catalog-grid')!;
-    this.catalogSearch = document.getElementById('catalog-search') as HTMLInputElement;
     this.selectedNameEl = document.getElementById('inv-selected-name')!;
+    this.sacSearch = document.getElementById('sac-search') as HTMLInputElement;
+    this.craftSearch = document.getElementById('craft-search') as HTMLInputElement;
 
     for (let i = 0; i < TOTAL_SLOTS; i++) {
       this.slots.push({ blockId: 0, count: 0 });
@@ -75,8 +100,8 @@ export class InventoryUI {
       [ID.SHAFT, 32],
       [ID.WINDMILL_BEARING, 4],
       [ID.WINDMILL_SAIL, 24],
+      // Backpack (slots 8..35)
       [ID.MECHANICAL_PRESS, 4],
-      // Backpack (slots 9..35)
       [ID.DEPOT, 8],
       [ID.MECHANICAL_BELT, 24],
       [ID.MECHANICAL_MIXER, 4],
@@ -128,12 +153,29 @@ export class InventoryUI {
   public selectSlot(index: number): void {
     this.selectedSlot = Math.max(0, Math.min(HOTBAR_SLOTS - 1, index));
     this.renderHotbar();
+    this.showHotbarBlockLabel();
+  }
+
+  private showHotbarBlockLabel(): void {
+    const s = this.slots[this.selectedSlot];
+    if (!s || s.blockId <= 0 || s.count <= 0) {
+      this.hotbarToastEl.classList.remove('visible');
+      return;
+    }
+    const def = getBlock(s.blockId);
+    const uni = getPrimaryUniverse(def);
+    this.hotbarToastEl.innerHTML = `${def.name} <span class="ht-uni" style="color:${uni.accent}">· ${uni.shortLabel}</span>`;
+    this.hotbarToastEl.classList.add('visible');
+    if (this.hotbarToastTimer !== null) window.clearTimeout(this.hotbarToastTimer);
+    this.hotbarToastTimer = window.setTimeout(() => {
+      this.hotbarToastEl.classList.remove('visible');
+      this.hotbarToastTimer = null;
+    }, 1500);
   }
 
   public addItem(blockIdVal: number, count: number): boolean {
     if (blockIdVal <= 0 || count <= 0) return false;
     let remaining = count;
-    // Stack onto existing matching slots first
     for (const s of this.slots) {
       if (s.blockId === blockIdVal && s.count < 999) {
         const take = Math.min(999 - s.count, remaining);
@@ -145,7 +187,6 @@ export class InventoryUI {
         }
       }
     }
-    // Fill empty slots
     for (const s of this.slots) {
       if (s.count === 0 || s.blockId === 0) {
         s.blockId = blockIdVal;
@@ -197,13 +238,16 @@ export class InventoryUI {
   }
 
   public isModalOpen(): boolean {
-    const tech = document.getElementById('modal-tech');
     return (
       !this.modalInv.classList.contains('hidden') ||
-      !this.modalPonder.classList.contains('hidden') ||
-      !document.getElementById('modal-menu')!.classList.contains('hidden') ||
-      Boolean(tech && !tech.classList.contains('hidden'))
+      !document.getElementById('modal-menu')!.classList.contains('hidden')
     );
+  }
+
+  public openAtelierTab(tab: AtelierTab): void {
+    this.closeAllModals();
+    this.modalInv.classList.remove('hidden');
+    this.switchAtelierTab(tab);
   }
 
   public toggleInventory(): void {
@@ -211,28 +255,51 @@ export class InventoryUI {
     this.closeAllModals();
     if (opening) {
       this.modalInv.classList.remove('hidden');
-      this.renderInventoryGrid();
-      this.renderCraftList();
-      this.renderCatalogGrid();
+      this.switchAtelierTab(this.activeTab === 'ponder' ? 'sac' : this.activeTab);
     }
   }
 
   public togglePonder(): void {
-    const opening = this.modalPonder.classList.contains('hidden');
-    this.closeAllModals();
-    if (opening) {
-      this.modalPonder.classList.remove('hidden');
-      this.renderPonderSidebar();
-      this.startPonderLoop();
+    const isPonderOpen = !this.modalInv.classList.contains('hidden') && this.activeTab === 'ponder';
+    if (isPonderOpen) {
+      this.closeAllModals();
+    } else {
+      this.openAtelierTab('ponder');
     }
   }
 
   public closeAllModals(): void {
     this.modalInv.classList.add('hidden');
-    this.modalPonder.classList.add('hidden');
     document.getElementById('modal-menu')!.classList.add('hidden');
-    document.getElementById('modal-tech')?.classList.add('hidden');
     this.stopPonderLoop();
+  }
+
+  private switchAtelierTab(tab: AtelierTab): void {
+    this.activeTab = tab;
+    document.querySelectorAll<HTMLElement>('#atelier-tabs .atelier-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    document.querySelectorAll<HTMLElement>('#modal-inventory .tab-pane').forEach((pane) => {
+      pane.classList.toggle('active', pane.id === `tab-${tab}`);
+    });
+
+    if (tab === 'ponder') {
+      this.renderPonderUniverseBar();
+      this.renderPonderSidebar();
+      this.startPonderLoop();
+    } else {
+      this.stopPonderLoop();
+    }
+
+    if (tab === 'sac') {
+      this.renderSacUniverseBars();
+      this.renderSacGrid();
+    } else if (tab === 'craft') {
+      this.renderCraftUniverseBars();
+      this.renderCraftList();
+    } else if (tab === 'machine') {
+      this.onMachineTabOpened?.();
+    }
   }
 
   public renderHotbar(): void {
@@ -269,69 +336,244 @@ export class InventoryUI {
     }
   }
 
-  private renderInventoryGrid(): void {
+  // ============================================================================
+  // 2-Row Horizontal Universe & Sub-Category Chip Builders
+  // ============================================================================
+  private renderUniverseChips(
+    uniRowId: string,
+    subRowId: string,
+    activeUni: UniverseId | 'all',
+    activeSub: string,
+    allLabel: string,
+    onSelectUni: (u: UniverseId | 'all') => void,
+    onSelectSub: (s: string) => void,
+  ): void {
+    const uniRow = document.getElementById(uniRowId);
+    const subRow = document.getElementById(subRowId);
+    if (!uniRow || !subRow) return;
+
+    uniRow.innerHTML = '';
+    const allBtn = document.createElement('button');
+    allBtn.className = `uni-chip${activeUni === 'all' ? ' active' : ''}`;
+    allBtn.textContent = allLabel;
+    allBtn.addEventListener('click', () => onSelectUni('all'));
+    uniRow.appendChild(allBtn);
+
+    for (const u of UNIVERSES) {
+      const btn = document.createElement('button');
+      btn.className = `uni-chip${activeUni === u.id ? ' active' : ''}`;
+      btn.style.setProperty('--uni-accent', u.accent);
+      btn.innerHTML = `<span class="uni-dot"></span>${u.shortLabel}`;
+      btn.addEventListener('click', () => onSelectUni(u.id));
+      uniRow.appendChild(btn);
+    }
+
+    subRow.innerHTML = '';
+    if (activeUni === 'all') {
+      subRow.classList.add('hidden');
+      return;
+    }
+    subRow.classList.remove('hidden');
+    const uniDef = UNIVERSES.find((u) => u.id === activeUni);
+    if (!uniDef) return;
+
+    for (const sc of uniDef.subCategories) {
+      const btn = document.createElement('button');
+      btn.className = `filter-chip${activeSub === sc.id ? ' active' : ''}`;
+      btn.textContent = sc.label;
+      btn.addEventListener('click', () => onSelectSub(sc.id));
+      subRow.appendChild(btn);
+    }
+  }
+
+  private renderSacUniverseBars(): void {
+    const btnCreative = document.getElementById('btn-sac-creative');
+    if (btnCreative) btnCreative.textContent = `Créatif (${BLOCKS.length})`;
+    document.getElementById('btn-sac-survival')?.classList.toggle('active', this.sacMode === 'survival');
+    btnCreative?.classList.toggle('active', this.sacMode === 'creative');
+
+    this.renderUniverseChips(
+      'sac-universes',
+      'sac-subcats',
+      this.sacUniverse,
+      this.sacSubCat,
+      'Tous (6 Univers)',
+      (u) => {
+        this.sacUniverse = u;
+        this.sacSubCat = 'all';
+        this.renderSacUniverseBars();
+        this.renderSacGrid();
+      },
+      (sc) => {
+        this.sacSubCat = sc;
+        this.renderSacUniverseBars();
+        this.renderSacGrid();
+      },
+    );
+  }
+
+  public renderSacGrid(): void {
     this.invGrid.innerHTML = '';
-    for (let i = 0; i < TOTAL_SLOTS; i++) {
-      const s = this.slots[i];
-      const cell = document.createElement('button');
-      cell.className = `inv-cell${i === this.selectedSlot ? ' selected' : ''}`;
+    const q = this.sacSearch.value.trim().toLowerCase();
 
-      if (s.blockId > 0 && s.count > 0) {
-        const def = getBlock(s.blockId);
-        const cv = document.createElement('canvas');
-        cv.width = 32;
-        cv.height = 32;
-        drawBlockIconToCanvas(cv, s.blockId, 0);
-        cell.appendChild(cv);
+    if (this.sacMode === 'survival') {
+      this.selectedNameEl.textContent = `Mode Survie · Touchez un slot pour l'assigner au Slot #${this.selectedSlot + 1}`;
+      for (let i = 0; i < TOTAL_SLOTS; i++) {
+        const s = this.slots[i];
+        if (s.blockId > 0 && s.count > 0) {
+          const def = getBlock(s.blockId);
+          if (this.sacUniverse !== 'all' && !blockMatchesUniverse(def, this.sacUniverse, this.sacSubCat)) continue;
+          if (q && !def.name.toLowerCase().includes(q) && !def.key.toLowerCase().includes(q) && String(def.id) !== q) continue;
+        } else if (this.sacUniverse !== 'all' || q) {
+          continue;
+        }
 
-        const name = document.createElement('span');
-        name.className = 'inv-cell-name';
-        name.textContent = def.name;
-        cell.appendChild(name);
+        const cell = document.createElement('button');
+        cell.className = `inv-cell${i === this.selectedSlot ? ' selected' : ''}`;
 
-        const cnt = document.createElement('span');
-        cnt.className = 'slot-count';
-        cnt.textContent = String(s.count);
-        cell.appendChild(cnt);
-      } else {
-        const empty = document.createElement('span');
-        empty.className = 'inv-cell-name';
-        empty.textContent = i < HOTBAR_SLOTS ? `Bar ${i + 1}` : 'Vide';
-        cell.appendChild(empty);
+        if (s.blockId > 0 && s.count > 0) {
+          const def = getBlock(s.blockId);
+          const cv = document.createElement('canvas');
+          cv.width = 32;
+          cv.height = 32;
+          drawBlockIconToCanvas(cv, s.blockId, 0);
+          cell.appendChild(cv);
+
+          const name = document.createElement('span');
+          name.className = 'inv-cell-name';
+          name.textContent = def.name;
+          cell.appendChild(name);
+
+          const cnt = document.createElement('span');
+          cnt.className = 'slot-count';
+          cnt.textContent = String(s.count);
+          cell.appendChild(cnt);
+        } else {
+          const empty = document.createElement('span');
+          empty.className = 'inv-cell-name';
+          empty.textContent = i < HOTBAR_SLOTS ? `Bar ${i + 1}` : 'Vide';
+          cell.appendChild(empty);
+        }
+
+        cell.addEventListener('click', () => {
+          if (i !== this.selectedSlot) {
+            const tmp = this.slots[this.selectedSlot];
+            this.slots[this.selectedSlot] = this.slots[i];
+            this.slots[i] = tmp;
+          }
+          const cur = this.slots[this.selectedSlot];
+          this.selectedNameEl.textContent =
+            cur.blockId > 0
+              ? `Hotbar #${this.selectedSlot + 1} : ${getBlock(cur.blockId).name} (×${cur.count})`
+              : `Hotbar #${this.selectedSlot + 1} vide`;
+          this.renderHotbar();
+          this.showHotbarBlockLabel();
+          this.renderSacGrid();
+        });
+
+        this.invGrid.appendChild(cell);
       }
+      return;
+    }
+
+    // Creative Full Catalog Mode (All 716+ blocks organized by 6 Universes)
+    let shown = 0;
+    for (let id = 1; id < BLOCKS.length; id++) {
+      const b = BLOCKS[id];
+      if (this.sacUniverse !== 'all' && !blockMatchesUniverse(b, this.sacUniverse, this.sacSubCat)) continue;
+      if (q && !b.name.toLowerCase().includes(q) && !b.key.toLowerCase().includes(q) && String(b.id) !== q) continue;
+      shown++;
+
+      const cell = document.createElement('button');
+      cell.className = 'inv-cell';
+      cell.title = `#${b.id} ${b.name} — Touchez pour obtenir ×64 dans Slot #${this.selectedSlot + 1}`;
+
+      const idTag = document.createElement('span');
+      idTag.className = 'inv-cell-id';
+      idTag.textContent = `#${b.id}`;
+      cell.appendChild(idTag);
+
+      const cv = document.createElement('canvas');
+      cv.width = 32;
+      cv.height = 32;
+      drawBlockIconToCanvas(cv, b.id, 0);
+      cell.appendChild(cv);
+
+      const nm = document.createElement('span');
+      nm.className = 'inv-cell-name';
+      nm.textContent = b.name;
+      cell.appendChild(nm);
 
       cell.addEventListener('click', () => {
-        // Swap clicked slot with currently active hotbar slot!
-        if (i !== this.selectedSlot) {
-          const tmp = this.slots[this.selectedSlot];
-          this.slots[this.selectedSlot] = this.slots[i];
-          this.slots[i] = tmp;
-        }
-        const cur = this.slots[this.selectedSlot];
-        this.selectedNameEl.textContent =
-          cur.blockId > 0
-            ? `Hotbar #${this.selectedSlot + 1} : ${getBlock(cur.blockId).name} (x${cur.count})`
-            : `Hotbar #${this.selectedSlot + 1} vide`;
+        this.slots[this.selectedSlot] = { blockId: b.id, count: 64 };
         this.renderHotbar();
-        this.renderInventoryGrid();
+        this.showHotbarBlockLabel();
+        this.onToast(`+${b.name} ×64 (Slot ${this.selectedSlot + 1})`);
       });
 
       this.invGrid.appendChild(cell);
     }
+    this.selectedNameEl.textContent = `Catalogue Créatif · ${shown} blocs affichés (touchez pour ×64 dans Slot #${this.selectedSlot + 1})`;
+  }
+
+  // ============================================================================
+  // Craft Tab (6 Universes, Sub-Categories, Instant Search, Green/Red Reqs, x1/x10)
+  // ============================================================================
+  private renderCraftUniverseBars(): void {
+    this.renderUniverseChips(
+      'craft-universes',
+      'craft-subcats',
+      this.craftUniverse,
+      this.craftSubCat,
+      'Toutes (131)',
+      (u) => {
+        this.craftUniverse = u;
+        this.craftSubCat = 'all';
+        this.renderCraftUniverseBars();
+        this.renderCraftList();
+      },
+      (sc) => {
+        this.craftSubCat = sc;
+        this.renderCraftUniverseBars();
+        this.renderCraftList();
+      },
+    );
   }
 
   private renderCraftList(): void {
     this.craftList.innerHTML = '';
-    const filtered = CREATE_RECIPES.filter(
-      (r) => this.activeCraftFilter === 'all' || r.station === this.activeCraftFilter,
-    );
+    const q = this.craftSearch.value.trim().toLowerCase();
+
+    const filtered = CREATE_RECIPES.filter((r) => {
+      const outDef = getBlock(r.output.blockId);
+      if (this.craftUniverse !== 'all' && !recipeMatchesUniverse(r, outDef, this.craftUniverse, this.craftSubCat)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        outDef.name.toLowerCase().includes(q) ||
+        outDef.key.toLowerCase().includes(q) ||
+        r.stationLabel.toLowerCase().includes(q) ||
+        r.inputs.some((inp) => getBlock(inp.blockId).name.toLowerCase().includes(q))
+      );
+    });
+
+    // Place craftable recipes first for instant mobile convenience
+    filtered.sort((a, b) => {
+      const ca = a.inputs.every((i) => this.countItem(i.blockId) >= i.count) ? 1 : 0;
+      const cb = b.inputs.every((i) => this.countItem(i.blockId) >= i.count) ? 1 : 0;
+      return cb - ca;
+    });
 
     for (const r of filtered) {
-      const canCraft = r.inputs.every((inp) => this.countItem(inp.blockId) >= inp.count);
+      const maxCrafts = r.inputs.reduce((m, inp) => Math.min(m, Math.floor(this.countItem(inp.blockId) / inp.count)), 999);
+      const canCraft1 = maxCrafts >= 1;
+      const canCraft10 = maxCrafts >= 10;
       const outDef = getBlock(r.output.blockId);
+      const uni = getPrimaryUniverse(outDef);
 
       const card = document.createElement('div');
-      card.className = `craft-card${canCraft ? ' craftable' : ''}`;
+      card.className = `craft-card${canCraft1 ? ' craftable' : ''}`;
 
       const left = document.createElement('div');
       left.className = 'craft-left';
@@ -348,83 +590,66 @@ export class InventoryUI {
       title.textContent = `${outDef.name} ×${r.output.count}`;
       const st = document.createElement('div');
       st.className = 'craft-station';
-      st.textContent = r.stationLabel + (r.heated ? ' 🔥' : '');
-      const req = document.createElement('div');
-      req.className = 'craft-reqs';
-      req.textContent = r.inputs
-        .map((inp) => `${getBlock(inp.blockId).name} ×${inp.count} (${this.countItem(inp.blockId)})`)
-        .join(' + ');
+      st.textContent = `${uni.shortLabel} · ${r.stationLabel}${r.heated ? ' 🔥' : ''}`;
+
+      const reqs = document.createElement('div');
+      reqs.className = 'craft-reqs';
+      for (const inp of r.inputs) {
+        const owned = this.countItem(inp.blockId);
+        const ok = owned >= inp.count;
+        const pill = document.createElement('span');
+        pill.className = `ing-pill ${ok ? 'ing-ok' : 'ing-miss'}`;
+        pill.textContent = `${getBlock(inp.blockId).name} ${owned}/${inp.count}`;
+        reqs.appendChild(pill);
+      }
 
       meta.appendChild(title);
       meta.appendChild(st);
-      meta.appendChild(req);
+      meta.appendChild(reqs);
       left.appendChild(meta);
 
-      const btn = document.createElement('button');
-      btn.className = 'btn-brass-sm';
-      btn.textContent = 'Créer';
-      btn.disabled = !canCraft;
-      btn.addEventListener('click', () => this.executeRecipe(r));
+      const actions = document.createElement('div');
+      actions.className = 'craft-actions';
+
+      const btn1 = document.createElement('button');
+      btn1.className = 'btn-brass-sm';
+      btn1.textContent = 'Créer ×1';
+      btn1.disabled = !canCraft1;
+      btn1.addEventListener('click', () => this.executeRecipe(r, 1));
+
+      const btn10 = document.createElement('button');
+      btn10.className = 'btn-iron';
+      btn10.style.padding = '4px 8px';
+      btn10.style.fontSize = '10.5px';
+      btn10.textContent = '×10';
+      btn10.disabled = !canCraft10;
+      btn10.addEventListener('click', () => this.executeRecipe(r, 10));
+
+      actions.appendChild(btn1);
+      actions.appendChild(btn10);
 
       card.appendChild(left);
-      card.appendChild(btn);
+      card.appendChild(actions);
       this.craftList.appendChild(card);
     }
+
+    if (filtered.length === 0) {
+      this.craftList.innerHTML = `<div class="tech-dim">Aucune recette ne correspond à ce filtre.</div>`;
+    }
   }
 
-  private executeRecipe(r: CreateRecipe): void {
+  private executeRecipe(r: CreateRecipe, times: number): void {
     for (const inp of r.inputs) {
-      if (this.countItem(inp.blockId) < inp.count) return;
+      if (this.countItem(inp.blockId) < inp.count * times) return;
     }
     for (const inp of r.inputs) {
-      this.consumeItem(inp.blockId, inp.count);
+      this.consumeItem(inp.blockId, inp.count * times);
     }
-    this.addItem(r.output.blockId, r.output.count);
-    this.onToast(`Fabriqué : ${getBlock(r.output.blockId).name} ×${r.output.count}`);
+    const totalOut = r.output.count * times;
+    this.addItem(r.output.blockId, totalOut);
+    this.onToast(`Fabriqué : ${getBlock(r.output.blockId).name} ×${totalOut}`);
     this.renderCraftList();
-    this.renderInventoryGrid();
-  }
-
-  private renderCatalogGrid(): void {
-    const allBtn = document.getElementById('catalog-all-btn');
-    if (allBtn) allBtn.textContent = `Tous (${BLOCKS.length})`;
-    this.catalogGrid.innerHTML = '';
-    const q = this.catalogSearch.value.trim().toLowerCase();
-
-    for (let id = 1; id < BLOCKS.length; id++) {
-      const b = BLOCKS[id];
-      if (this.activeCatalogCat !== 'all' && b.category !== this.activeCatalogCat) continue;
-      if (q && !b.name.toLowerCase().includes(q) && !b.key.toLowerCase().includes(q) && String(b.id) !== q) {
-        continue;
-      }
-
-      const item = document.createElement('button');
-      item.className = 'catalog-item';
-      item.title = `#${b.id} ${b.name} (${b.shape}) — Cliquer pour ajouter x64`;
-
-      const cv = document.createElement('canvas');
-      cv.width = 32;
-      cv.height = 32;
-      drawBlockIconToCanvas(cv, b.id, 0);
-      item.appendChild(cv);
-
-      const idSpan = document.createElement('span');
-      idSpan.className = 'catalog-id';
-      idSpan.textContent = `#${String(b.id).padStart(3, '0')}`;
-      item.appendChild(idSpan);
-
-      const nm = document.createElement('span');
-      nm.textContent = b.name;
-      item.appendChild(nm);
-
-      item.addEventListener('click', () => {
-        this.slots[this.selectedSlot] = { blockId: b.id, count: 64 };
-        this.renderHotbar();
-        this.onToast(`+${b.name} ×64 (Slot ${this.selectedSlot + 1})`);
-      });
-
-      this.catalogGrid.appendChild(item);
-    }
+    this.renderSacGrid();
   }
 
   private bindEvents(): void {
@@ -433,82 +658,116 @@ export class InventoryUI {
       this.toggleInventory();
     });
     document.getElementById('btn-close-inventory')!.addEventListener('click', () => this.closeAllModals());
-    document.getElementById('btn-ponder')!.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.togglePonder();
-    });
-    document.getElementById('btn-close-ponder')!.addEventListener('click', () => this.closeAllModals());
 
     document.getElementById('btn-refill-kit')!.addEventListener('click', () => {
       this.giveStarterEngineerKit();
-      this.renderInventoryGrid();
+      this.renderSacGrid();
       this.onToast('Kit Ingénieur Create rechargé !');
     });
 
-    // Inventory Modal Tabs
-    document.querySelectorAll<HTMLElement>('#inv-tabs .tab-btn').forEach((btn) => {
+    // Atelier 4-Tab Switching
+    document.querySelectorAll<HTMLElement>('#atelier-tabs .atelier-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tab = btn.dataset.tab!;
-        document.querySelectorAll('#inv-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('#modal-inventory .tab-pane').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById(`tab-${tab}`)!.classList.add('active');
-        if (tab === 'craft') this.renderCraftList();
-        if (tab === 'catalog') this.renderCatalogGrid();
+        const tab = btn.dataset.tab as AtelierTab;
+        if (tab) this.switchAtelierTab(tab);
       });
     });
 
-    // Craft Station Filters
-    document.querySelectorAll<HTMLElement>('#craft-filters .filter-chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('#craft-filters .filter-chip').forEach((c) => c.classList.remove('active'));
-        chip.classList.add('active');
-        this.activeCraftFilter = chip.dataset.station || 'all';
-        this.renderCraftList();
-      });
+    // Sac Survival / Creative toggle & search
+    document.getElementById('btn-sac-survival')!.addEventListener('click', () => {
+      this.sacMode = 'survival';
+      this.renderSacUniverseBars();
+      this.renderSacGrid();
     });
-
-    // 400-Block Catalog Filters
-    document.querySelectorAll<HTMLElement>('#catalog-cats .filter-chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('#catalog-cats .filter-chip').forEach((c) => c.classList.remove('active'));
-        chip.classList.add('active');
-        this.activeCatalogCat = (chip.dataset.cat as BlockCategory | 'all') || 'all';
-        this.renderCatalogGrid();
-      });
+    document.getElementById('btn-sac-creative')!.addEventListener('click', () => {
+      this.sacMode = 'creative';
+      this.renderSacUniverseBars();
+      this.renderSacGrid();
     });
-    this.catalogSearch.addEventListener('input', () => this.renderCatalogGrid());
+    this.sacSearch.addEventListener('input', () => this.renderSacGrid());
+    this.craftSearch.addEventListener('input', () => this.renderCraftList());
   }
 
   // ============================================================================
-  // Interactive Ponder Visual Manual (Animated Mini-Scenes)
+  // Interactive Ponder Visual Manual (Organized by Universe)
   // ============================================================================
-  private renderPonderSidebar(): void {
-    const sb = document.getElementById('ponder-chapters')!;
-    sb.innerHTML = '';
-    this.ponderChapters.forEach((ch, idx) => {
+  private getVisiblePonderChapters(): PonderChapter[] {
+    if (this.ponderUniverse === 'all') return this.ponderChapters;
+    return this.ponderChapters.filter((ch) => ch.universe === this.ponderUniverse);
+  }
+
+  private renderPonderUniverseBar(): void {
+    const row = document.getElementById('ponder-universes');
+    if (!row) return;
+    row.innerHTML = '';
+
+    const allBtn = document.createElement('button');
+    allBtn.className = `uni-chip${this.ponderUniverse === 'all' ? ' active' : ''}`;
+    allBtn.textContent = 'Tous les Guides';
+    allBtn.addEventListener('click', () => {
+      this.ponderUniverse = 'all';
+      this.renderPonderUniverseBar();
+      this.renderPonderSidebar();
+    });
+    row.appendChild(allBtn);
+
+    for (const u of UNIVERSES) {
       const btn = document.createElement('button');
-      btn.className = `ponder-chap-btn${idx === this.activePonderIdx ? ' active' : ''}`;
+      btn.className = `uni-chip${this.ponderUniverse === u.id ? ' active' : ''}`;
+      btn.style.setProperty('--uni-accent', u.accent);
+      btn.innerHTML = `<span class="uni-dot"></span>${u.shortLabel}`;
+      btn.addEventListener('click', () => {
+        this.ponderUniverse = u.id;
+        const vis = this.getVisiblePonderChapters();
+        if (vis.length > 0 && !vis.some((c) => c.id === this.activePonderId)) {
+          this.activePonderId = vis[0].id;
+        }
+        this.renderPonderUniverseBar();
+        this.renderPonderSidebar();
+      });
+      row.appendChild(btn);
+    }
+  }
+
+  private renderPonderSidebar(): void {
+    const sb = document.getElementById('ponder-chapters');
+    if (!sb) return;
+    sb.innerHTML = '';
+    const list = this.getVisiblePonderChapters();
+    if (list.length === 0) return;
+
+    if (!list.some((c) => c.id === this.activePonderId)) {
+      this.activePonderId = list[0].id;
+    }
+
+    for (const ch of list) {
+      const btn = document.createElement('button');
+      btn.className = `ponder-chap-btn${ch.id === this.activePonderId ? ' active' : ''}`;
       btn.textContent = ch.title;
       btn.addEventListener('click', () => {
-        this.activePonderIdx = idx;
+        this.activePonderId = ch.id;
         this.renderPonderSidebar();
       });
       sb.appendChild(btn);
-    });
-    document.getElementById('ponder-caption')!.innerHTML = this.ponderChapters[this.activePonderIdx].caption;
+    }
+
+    const active = list.find((c) => c.id === this.activePonderId) || list[0];
+    const capEl = document.getElementById('ponder-caption');
+    if (capEl) capEl.innerHTML = active.caption;
   }
 
   private startPonderLoop(): void {
     this.stopPonderLoop();
-    const canvas = document.getElementById('ponder-canvas') as HTMLCanvasElement;
+    const canvas = document.getElementById('ponder-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
     const start = performance.now();
 
     const loop = (now: number) => {
       const t = (now - start) / 1000;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      this.ponderChapters[this.activePonderIdx].draw(ctx, canvas.width, canvas.height, t);
+      const ch = this.ponderChapters.find((c) => c.id === this.activePonderId) || this.ponderChapters[0];
+      ch.draw(ctx, canvas.width, canvas.height, t);
       this.ponderAnimId = requestAnimationFrame(loop);
     };
     this.ponderAnimId = requestAnimationFrame(loop);
@@ -546,14 +805,42 @@ export class InventoryUI {
 
     return [
       {
-        id: 'kinetic',
-        title: '1. RPM & Stress (SU)',
+        id: 'vanilla_arch',
+        universe: 'vanilla',
+        title: 'Architecture & Dalles',
         caption:
-          '<strong>Énergie Cinétique :</strong> Les générateurs (Roue à eau, Éolienne, Moteur à vapeur) produisent des <strong>RPM</strong> et une capacité en <strong>SU (Stress Units)</strong>. Si la consommation des machines dépasse la capacité, le réseau passe en <strong>SURCHARGE (Overstressed)</strong> et s\'arrête avec de la fumée rouge. Activez les <em>Goggles</em> en haut pour inspecter chaque bloc !',
+          '<strong>Dalles, Escaliers & Murs de Fond :</strong> Utilisez le bouton <strong>↻ 0°/90°/180°/270°</strong> pour orienter vos dalles horizontales, verticales et escaliers avant de poser (prévisualisation verte = valide, rouge = bloqué). Basculez sur <strong>FOND</strong> pour poser des murs intérieurs !',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#141a24';
           ctx.fillRect(0, 0, w, h);
-          // Windmill sails rotating
+          const step = Math.floor(t * 1.4) % 4;
+          // Stair + HSlab + VSlab showcase
+          ctx.fillStyle = '#9e7242';
+          ctx.fillRect(80, 150, 72, 36);
+          ctx.fillRect(step % 2 === 0 ? 80 : 116, 114, 36, 36);
+          ctx.fillStyle = '#7c8798';
+          ctx.fillRect(215, step < 2 ? 150 : 114, 72, 36);
+          ctx.fillStyle = '#b45c44';
+          ctx.fillRect(step % 2 === 0 ? 350 : 386, 114, 36, 72);
+          ctx.strokeStyle = '#54d17a';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(80, 114, 72, 72);
+          ctx.strokeRect(215, 114, 72, 72);
+          ctx.strokeRect(350, 114, 72, 72);
+          ctx.fillStyle = '#ffe5a3';
+          ctx.font = '700 12px monospace';
+          ctx.fillText(`Rotation ↻ ${step * 90}° — Prévisualisation Verte/Rouge`, 85, 226);
+        },
+      },
+      {
+        id: 'kinetic',
+        universe: 'create',
+        title: '1. RPM & Stress (SU)',
+        caption:
+          '<strong>Énergie Cinétique :</strong> Les générateurs (Roue à eau, Éolienne, Moteur à vapeur) produisent des <strong>RPM</strong> et une capacité en <strong>SU (Stress Units)</strong>. Activez l\'icône <strong>◉ (Overlay Réseaux)</strong> en haut pour afficher les badges RPM/SU, FE et Canaux directement au-dessus des blocs !',
+        draw: (ctx, w, h, t) => {
+          ctx.fillStyle = '#141a24';
+          ctx.fillRect(0, 0, w, h);
           ctx.save();
           ctx.translate(115, 135);
           ctx.rotate(t * 1.4);
@@ -565,11 +852,9 @@ export class InventoryUI {
           ctx.fillStyle = '#d9a441';
           ctx.fillRect(-12, -12, 24, 24);
           ctx.restore();
-          // Shaft & gauge
           ctx.fillStyle = '#8b95a0';
           ctx.fillRect(130, 128, 175, 14);
           drawCog(ctx, 325, 135, 34, 8, t * 2.2, '#b5884c');
-          // SU capacity bar
           ctx.fillStyle = '#202836';
           ctx.fillRect(180, 42, 280, 26);
           const load = 0.45 + Math.sin(t * 1.2) * 0.3;
@@ -582,9 +867,10 @@ export class InventoryUI {
       },
       {
         id: 'ratios',
+        universe: 'create',
         title: '2. Engrenages (×2 RPM)',
         caption:
-          '<strong>Démultiplication :</strong> Connectez un <strong>Grand Engrenage</strong> à un <strong>Petit Engrenage</strong> pour <strong>doubler le RPM</strong> (et inverser le sens de rotation). Utile pour accélérer vos Presses, Mélangeurs et Tapis roulants ! Attention : doubler le RPM double aussi les SU consommés par les machines.',
+          '<strong>Démultiplication :</strong> Connectez un <strong>Grand Engrenage</strong> à un <strong>Petit Engrenage</strong> pour <strong>doubler le RPM</strong> (et inverser le sens de rotation). Utile pour accélérer vos Presses, Mélangeurs et Tapis roulants !',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#141a24';
           ctx.fillRect(0, 0, w, h);
@@ -599,13 +885,13 @@ export class InventoryUI {
       },
       {
         id: 'press_mixer',
+        universe: 'create',
         title: '3. Presse & Laiton',
         caption:
-          '<strong>Transformation Automatisée :</strong> Placez une <strong>Presse Mécanique</strong> au-dessus d\'un <strong>Dépôt</strong> ou d\'un <strong>Tapis Roulant</strong> (touche <code>F</code> pour déposer un lingot) pour forger des <em>Plaques</em>. Placez un <strong>Mélangeur</strong> au-dessus d\'un <strong>Bassin</strong> chauffé par un <strong>Brûleur de Blaze</strong> pour fondre Cuivre + Zinc en <strong>Alliage de Laiton</strong>.',
+          '<strong>Transformation Automatisée :</strong> Placez une <strong>Presse Mécanique</strong> au-dessus d\'un <strong>Dépôt</strong> ou d\'un <strong>Tapis Roulant</strong> pour forger des <em>Plaques</em>. Placez un <strong>Mélangeur</strong> au-dessus d\'un <strong>Bassin</strong> chauffé par un <strong>Brûleur de Blaze</strong> pour fondre Cuivre + Zinc en <strong>Alliage de Laiton</strong>.',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#141a24';
           ctx.fillRect(0, 0, w, h);
-          // Press on left
           const slam = Math.abs(Math.sin(t * 3)) * 46;
           ctx.fillStyle = '#7c828a';
           ctx.fillRect(95, 45, 64, 42);
@@ -620,7 +906,6 @@ export class InventoryUI {
           ctx.font = '700 12px monospace';
           ctx.fillText('Presse -> Plaque', 74, 218);
 
-          // Mixer + Basin + Blaze on right
           ctx.fillStyle = '#8f6c43';
           ctx.fillRect(320, 45, 64, 38);
           ctx.fillStyle = '#d4dce6';
@@ -636,31 +921,28 @@ export class InventoryUI {
       },
       {
         id: 'airship',
-        title: '4. Dirigeables Volants',
+        universe: 'aeronautics',
+        title: 'Dirigeables Volants',
         caption:
-          '<strong>Véhicules Assemblés Bloc par Bloc :</strong> Posez un <strong>Poste de Pilotage</strong>, reliez vos blocs avec la <strong>Super Glue (🧪)</strong> ou des <strong>Châssis Linéaires</strong>, ajoutez des <strong>Ballons</strong> (portance) et des <strong>Hélices / Propulseurs</strong>. Cliquez sur le Poste avec la <strong>Clé à molette (🔧)</strong> pour décoller ! Vous pouvez même <strong>marcher sur le pont en plein vol</strong> ou forer la montagne avec des Foreuses embarquées.',
+          '<strong>Véhicules Assemblés Bloc par Bloc :</strong> Posez un <strong>Poste de Pilotage</strong>, reliez vos blocs avec la <strong>Super Glue (🧪)</strong>, ajoutez <strong>Ballons</strong> & <strong>Hélices</strong>, puis touchez le Poste avec la <strong>Clé (🔧)</strong> pour décoller ! En vol, utilisez <strong>+GAZ/−GAZ</strong>, <strong>⛏ FORAGE ON/OFF</strong> ou <strong>PONT</strong>.',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#1d324d';
           ctx.fillRect(0, 0, w, h);
           const bob = Math.sin(t * 2.5) * 10;
           const x = ((t * 55) % (w + 180)) - 90;
           const y = 128 + bob;
-          // Balloon
           ctx.fillStyle = '#e8d8b7';
           ctx.fillRect(x - 48, y - 54, 96, 34);
           ctx.fillStyle = '#b84237';
           ctx.fillRect(x - 32, y - 54, 14, 34);
           ctx.fillRect(x + 18, y - 54, 14, 34);
-          // Struts & Hull
           ctx.fillStyle = '#8f5d2c';
           ctx.fillRect(x - 42, y - 6, 84, 22);
           ctx.fillStyle = '#d9a441';
-          ctx.fillRect(x - 8, y - 22, 16, 16); // Helm
-          // Spinning rear propeller
+          ctx.fillRect(x - 8, y - 22, 16, 16);
           ctx.fillStyle = '#dce4eb';
           const ph = 8 + Math.abs(Math.sin(t * 18)) * 18;
           ctx.fillRect(x - 52, y + 4 - ph * 0.5, 6, ph);
-          // Front drill
           ctx.fillStyle = '#cbd6e0';
           ctx.beginPath();
           ctx.moveTo(x + 42, y - 4);
@@ -669,35 +951,32 @@ export class InventoryUI {
           ctx.fill();
           ctx.fillStyle = '#ffe5a3';
           ctx.font = '700 12px monospace';
-          ctx.fillText('Clé à molette sur le Poste = DÉCOLLAGE !', 110, 245);
+          ctx.fillText('Clé à molette (🔧) sur le Poste = DÉCOLLAGE !', 95, 245);
         },
       },
       {
         id: 'aeronautics',
-        title: '5. Aeronautics & Tunneliers',
+        universe: 'aeronautics',
+        title: 'Rovers & Tunneliers 3×3',
         caption:
-          '<strong>Create: Aeronautics & Simulated :</strong> Utilisez l\'<strong>Assembleur Physique</strong>, des <strong>Ballons 16 couleurs</strong>, des <strong>Blocs de Levitite</strong> (anti-gravité), des <strong>Ailes Airfoil</strong> et un <strong>Gimbal Gyroscopique</strong>. En mode terrestre, montez des <strong>Pneus Tout-Terrain</strong> et une <strong>Tête de Tunnelier (Borehead + Roues tailleuses)</strong> pour forer des tunnels 3×3 automatiquement !',
+          '<strong>Create: Aeronautics :</strong> Combinez l\'<strong>Assembleur Physique</strong>, des <strong>Pneus Tout-Terrain</strong>, la <strong>Levitite</strong> (anti-gravité) et une <strong>Tête de Tunnelier (Borehead)</strong> pour creuser des galeries 3×3 automatiquement !',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#1b2029';
           ctx.fillRect(0, 0, w, h);
-          // Rock tunnel
           ctx.fillStyle = '#555b66';
           ctx.fillRect(0, 175, w, 95);
           const x = 110 + ((t * 48) % 270);
           ctx.fillStyle = '#242933';
           ctx.fillRect(0, 95, x + 55, 80);
-          // Rover body
           ctx.fillStyle = '#8f5d2c';
           ctx.fillRect(x - 45, 118, 90, 34);
           ctx.fillStyle = '#7952d9';
-          ctx.fillRect(x - 10, 102, 20, 16); // Levitite
-          // Tires
+          ctx.fillRect(x - 10, 102, 20, 16);
           ctx.fillStyle = '#14171c';
           ctx.beginPath();
           ctx.arc(x - 28, 160, 15, 0, Math.PI * 2);
           ctx.arc(x + 28, 160, 15, 0, Math.PI * 2);
           ctx.fill();
-          // Spinning Borehead
           drawCog(ctx, x + 54, 136, 28, 10, t * 7, '#dce6f2');
           ctx.fillStyle = '#ffe3a3';
           ctx.font = '700 12px monospace';
@@ -706,25 +985,23 @@ export class InventoryUI {
       },
       {
         id: 'mekanism',
-        title: '6. Mekanism (FE, ×5 & Nucléaire)',
+        universe: 'mekanism',
+        title: 'FE, Usines ×5 & Nucléaire',
         caption:
-          '<strong>Mekanism :</strong> Produisez de l\'énergie <strong>FE/J</strong> (Solaire, Éolienne, Turbine, <strong>Fission</strong>, <strong>Fusion D+T</strong>), multipliez vos minerais de <strong>×2 à ×5</strong> avec des <strong>Usines Parallèles (×3..×9)</strong>, générez Hydrogène/Polonium/<strong>Antimatière (SPS)</strong>, et utilisez le <strong>Digital Miner</strong>, le <strong>Jetpack H₂</strong>, le <strong>Meka-Tool</strong> et la <strong>MekaSuit</strong> !',
+          '<strong>Mekanism :</strong> Produisez de l\'énergie <strong>FE/J</strong> (Solaire, Turbine, <strong>Fission</strong>, <strong>Fusion D+T</strong>), multipliez vos minerais jusqu\'à <strong>×5</strong> en usines parallèles (×9), synthétisez l\'<strong>Antimatière (SPS)</strong> et inspectez tout dans <strong>Atelier → Machine</strong> !',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#121822';
           ctx.fillRect(0, 0, w, h);
-          // Fission Reactor + Universal Cable + SPS Antimatter
           ctx.fillStyle = '#39473d';
           ctx.fillRect(54, 72, 86, 110);
           const pulse = 0.6 + Math.sin(t * 5) * 0.4;
           ctx.fillStyle = `rgba(117, 255, 77, ${pulse.toFixed(2)})`;
           ctx.fillRect(72, 92, 50, 70);
-          // Cable with energy pulse
           ctx.fillStyle = '#4ce067';
           ctx.fillRect(140, 122, 160, 10);
           const px = 145 + ((t * 110) % 150);
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(px, 120, 14, 14);
-          // SPS Antimatter Core
           ctx.fillStyle = '#4a2b61';
           ctx.fillRect(300, 72, 96, 110);
           ctx.fillStyle = '#e66bff';
@@ -739,21 +1016,20 @@ export class InventoryUI {
         },
       },
       {
-        id: 'storage',
-        title: '7. AE2 / RS & Stockage Spatial',
+        id: 'ae2_spatial',
+        universe: 'ae2',
+        title: 'AE2 : Canaux & Spatial',
         caption:
-          '<strong>Stockage Numérique Unifié :</strong> Trouvez les <strong>Météorites en Skystone</strong> (4 Presses AE2), construisez un <strong>Controller ME/RS</strong> + <strong>Baie à Disques (1k..256k)</strong>, ouvrez votre <strong>Grid Sans-Fil (⚡)</strong> même en plein vol, lancez l\'<strong>Autocrafting CPU</strong> et capturez une salle d\'usine entière dans une <strong>Cellule Spatiale AE2</strong> !',
+          '<strong>Applied Energistics 2 :</strong> Trouvez les <strong>Météorites en Skystone</strong> (4 Presses AE2), activez/désactivez le <strong>Mode Canaux AE2</strong> dans le Menu (☰), lancez l\'<strong>Autocrafting CPU</strong> et capturez une salle d\'usine 11×7 dans une <strong>Cellule Spatiale</strong> !',
         draw: (ctx, w, h, t) => {
           ctx.fillStyle = '#121524';
           ctx.fillRect(0, 0, w, h);
-          // Spatial Pylons beaming around a mini factory
           ctx.fillStyle = '#7852e6';
           ctx.fillRect(88, 60, 18, 130);
           ctx.fillRect(410, 60, 18, 130);
           const alpha = 0.16 + Math.abs(Math.sin(t * 2.5)) * 0.24;
           ctx.fillStyle = `rgba(128, 240, 255, ${alpha.toFixed(2)})`;
           ctx.fillRect(106, 68, 304, 114);
-          // ME Controller & Drives inside
           ctx.fillStyle = '#242938';
           ctx.fillRect(160, 108, 48, 48);
           ctx.fillStyle = '#6be6ff';
@@ -764,9 +1040,40 @@ export class InventoryUI {
           ctx.fillRect(300, 108, 48, 48);
           ctx.fillStyle = '#c4f6ff';
           ctx.font = '700 12px monospace';
-          ctx.fillText('Stockage ME/RS + Pylônes Spatiaux (11×7)', 106, 38);
+          ctx.fillText('Stockage AE2 + Pylônes Spatiaux (11×7)', 106, 38);
           ctx.fillStyle = '#ffe5a3';
-          ctx.fillText('Bouton ⚡ ME/Mek = Accès Sans-Fil & Spatial !', 94, 232);
+          ctx.fillText('Bouton ⚡ latéral = Accès Grid & Spatial Sans-Fil !', 80, 232);
+        },
+      },
+      {
+        id: 'rs_grid',
+        universe: 'rs',
+        title: 'Refined Storage Sans-Fil',
+        caption:
+          '<strong>Refined Storage (RS) :</strong> Connectez un <strong>Controller</strong>, une <strong>Baie à Disques</strong> (1k..64k) et des <strong>Crafters Fer → Netherite</strong> sans aucune limite de canaux ! Utilisez le raccourci <strong>⚡</strong> à droite pour déposer ou retirer vos items même en plein vol.',
+        draw: (ctx, w, h, t) => {
+          ctx.fillStyle = '#111a26';
+          ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = '#1f2b3d';
+          ctx.fillRect(105, 86, 64, 64);
+          ctx.fillStyle = '#49c6e6';
+          ctx.fillRect(122, 103, 30, 30);
+          ctx.fillRect(169, 114, 170, 8);
+          const wave = Math.sin(t * 6) * 8;
+          ctx.fillStyle = '#1f2b3d';
+          ctx.fillRect(339, 86, 64, 64);
+          ctx.fillStyle = '#6cf0a8';
+          ctx.fillRect(355, 102, 32, 32);
+          ctx.strokeStyle = 'rgba(73,198,230,0.65)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(254, 118, 22 + Math.abs(wave), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#b9f3ff';
+          ctx.font = '700 12px monospace';
+          ctx.fillText('Refined Storage : Grid Sans-Fil & Crafters Rapides', 84, 48);
+          ctx.fillStyle = '#ffe5a3';
+          ctx.fillText('0 Canal requis — Idéal pour les bases rapides !', 94, 226);
         },
       },
     ];

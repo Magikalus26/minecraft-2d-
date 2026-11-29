@@ -1,12 +1,15 @@
 // ============================================================================
-// TouchControls.ts — iPhone 16e Multi-Touch Stick, Pinch-Zoom, Flight HUD & Keyboard/Mouse
+// TouchControls.ts — iPhone 16e Multi-Touch Stick, Separated Mine/Action,
+// Compact Tool Sidebar, Pinch/Preset Zoom, Flight HUD & Keyboard/Mouse
 // ============================================================================
 
 import { FlightInput } from '../physics/ContraptionEntity';
 import { MoveInput } from '../physics/PlayerPhysics';
 
-export type ToolMode = 'mine' | 'place' | 'wrench' | 'glue';
+export type ToolMode = 'place' | 'wrench' | 'glue' | 'configurator';
 export type LayerMode = 'fg' | 'bg';
+
+const ZOOM_PRESETS = [0.75, 1.05, 1.45, 1.95];
 
 export interface ControlsCallbacks {
   onModeChange: (mode: ToolMode) => void;
@@ -16,8 +19,11 @@ export interface ControlsCallbacks {
   onCanvasActionStart: (screenX: number, screenY: number, button: number) => void;
   onCanvasActionMove: (screenX: number, screenY: number) => void;
   onCanvasActionEnd: () => void;
-  onContextActionHold: (active: boolean) => void;
+  onMineHold: (active: boolean) => void;
+  onPrimaryActionHold: (active: boolean) => void;
+  onOpenWirelessGrid: () => void;
   onFlightToggleHover: () => void;
+  onFlightToggleDrills: () => void;
   onFlightExitToDeck: () => void;
   onFlightDisassemble: () => void;
   onHotbarKey: (slot: number) => void;
@@ -31,7 +37,7 @@ export class TouchControls {
   private canvas: HTMLCanvasElement;
   private cb: ControlsCallbacks;
 
-  public toolMode: ToolMode = 'mine';
+  public toolMode: ToolMode = 'place';
   public layerMode: LayerMode = 'fg';
   public placeMeta = 0;
   public zoom = 1.05;
@@ -53,7 +59,7 @@ export class TouchControls {
   // Keyboard state
   private keys = new Set<string>();
 
-  // Airship flight buttons state
+  // Vehicle flight buttons state
   private flightBtnState: FlightInput = { left: false, right: false, up: false, down: false };
 
   // DOM references
@@ -64,6 +70,7 @@ export class TouchControls {
   private flightHud: HTMLElement;
   private btnLayer: HTMLElement;
   private btnRotate: HTMLElement;
+  private btnAction: HTMLElement;
   private actionMainIcon: HTMLElement;
   private actionMainLabel: HTMLElement;
 
@@ -78,6 +85,7 @@ export class TouchControls {
     this.flightHud = document.getElementById('flight-hud')!;
     this.btnLayer = document.getElementById('btn-layer')!;
     this.btnRotate = document.getElementById('btn-rotate')!;
+    this.btnAction = document.getElementById('btn-action')!;
     this.actionMainIcon = document.getElementById('action-main-icon')!;
     this.actionMainLabel = document.getElementById('action-main-label')!;
 
@@ -86,22 +94,41 @@ export class TouchControls {
     this.bindFlightControls();
     this.bindCanvasPointers();
     this.bindKeyboard();
+    this.refreshActionAppearance();
   }
 
-  public setToolMode(mode: ToolMode): void {
+  public setToolMode(mode: ToolMode, silent = false): void {
     this.toolMode = mode;
+    this.refreshActionAppearance();
+    if (!silent) this.cb.onModeChange(mode);
+  }
+
+  private refreshActionAppearance(): void {
     document.querySelectorAll<HTMLElement>('.touch-mode').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.mode === mode);
+      btn.classList.toggle('active', btn.dataset.mode === this.toolMode);
     });
     const map: Record<ToolMode, [string, string]> = {
-      mine: ['⛏', 'MINER'],
       place: ['▣', 'POSER'],
       wrench: ['🔧', 'CLÉ'],
       glue: ['🧪', 'GLUE'],
+      configurator: ['⚙', 'CFG'],
     };
-    this.actionMainIcon.textContent = map[mode][0];
-    this.actionMainLabel.textContent = map[mode][1];
-    this.cb.onModeChange(mode);
+    this.actionMainIcon.textContent = map[this.toolMode][0];
+    this.actionMainLabel.textContent = map[this.toolMode][1];
+    this.btnAction.classList.toggle('mode-special', this.toolMode !== 'place');
+  }
+
+  public cycleZoomPreset(): number {
+    let nextIdx = 0;
+    for (let i = 0; i < ZOOM_PRESETS.length; i++) {
+      if (ZOOM_PRESETS[i] > this.zoom + 0.08) {
+        nextIdx = i;
+        break;
+      }
+    }
+    this.zoom = ZOOM_PRESETS[nextIdx];
+    this.cb.onZoomChange(this.zoom);
+    return this.zoom;
   }
 
   public setPilotingUI(active: boolean): void {
@@ -114,21 +141,41 @@ export class TouchControls {
   }
 
   public updateFlightTelemetry(
+    vehicleName: string,
     altitude: number,
-    speed: number,
+    vSpeed: number,
+    hSpeed: number,
+    pitchDeg: number,
     mass: number,
     liftPct: number,
-    thrustPct: number,
     hoverLock: boolean,
+    drillsEnabled: boolean,
   ): void {
-    document.getElementById('flight-alt')!.textContent = `${altitude}m`;
-    document.getElementById('flight-spd')!.textContent = speed.toFixed(1);
-    document.getElementById('flight-mass')!.textContent = `${mass.toFixed(1)}t`;
-    document.getElementById('flight-lift')!.textContent = `${liftPct}%`;
-    document.getElementById('flight-thrust')!.textContent = `${thrustPct}%`;
-    const btnHover = document.getElementById('btn-flight-hover')!;
-    btnHover.classList.toggle('active', hoverLock);
-    btnHover.textContent = hoverLock ? 'STAB ON' : 'STAB OFF';
+    const titleEl = document.getElementById('flight-vehicle-name');
+    if (titleEl) titleEl.textContent = `⚙ ${vehicleName}`;
+    const altEl = document.getElementById('flight-alt');
+    if (altEl) altEl.textContent = `${altitude}m`;
+    const vEl = document.getElementById('flight-vspd');
+    if (vEl) vEl.textContent = `${vSpeed >= 0 ? '+' : ''}${vSpeed.toFixed(1)}`;
+    const hEl = document.getElementById('flight-hspd');
+    if (hEl) hEl.textContent = Math.abs(hSpeed).toFixed(1);
+    const pEl = document.getElementById('flight-pitch');
+    if (pEl) pEl.textContent = `${pitchDeg >= 0 ? '+' : ''}${pitchDeg}°`;
+    const lEl = document.getElementById('flight-lift');
+    if (lEl) lEl.textContent = `${liftPct}%`;
+    const mEl = document.getElementById('flight-mass');
+    if (mEl) mEl.textContent = `${mass.toFixed(1)}t`;
+
+    const btnHover = document.getElementById('btn-flight-hover');
+    if (btnHover) {
+      btnHover.classList.toggle('active', hoverLock);
+      btnHover.textContent = hoverLock ? 'STAB ON' : 'STAB OFF';
+    }
+    const btnDrills = document.getElementById('btn-flight-drills');
+    if (btnDrills) {
+      btnDrills.classList.toggle('active', drillsEnabled);
+      btnDrills.textContent = drillsEnabled ? '⛏ FORAGE ON' : '⛏ FORAGE OFF';
+    }
   }
 
   public getMoveInput(): MoveInput {
@@ -164,7 +211,7 @@ export class TouchControls {
   }
 
   private bindJoystick(): void {
-    const maxR = 36;
+    const maxR = 34;
 
     const updateStick = (clientX: number, clientY: number) => {
       const dx = clientX - this.stickCenterX;
@@ -231,11 +278,13 @@ export class TouchControls {
   }
 
   private bindActionButtons(): void {
+    // Special tool sidebar toggles (clicking an active special tool returns cleanly to 'place')
     document.querySelectorAll<HTMLElement>('.touch-mode').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const mode = btn.dataset.mode as ToolMode;
-        if (mode) this.setToolMode(mode);
+        if (!mode) return;
+        this.setToolMode(this.toolMode === mode ? 'place' : mode);
       });
     });
 
@@ -252,20 +301,41 @@ export class TouchControls {
       this.cycleRotation();
     });
 
-    const btnMain = document.getElementById('btn-context-action')!;
-    btnMain.addEventListener('pointerdown', (e) => {
+    document.getElementById('btn-wireless-grid')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.cb.onOpenWirelessGrid();
+    });
+
+    // Dedicated MINER button (never accidentally places)
+    const btnMine = document.getElementById('btn-mine')!;
+    btnMine.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      btnMain.classList.add('pressed');
-      this.cb.onContextActionHold(true);
+      btnMine.classList.add('pressed');
+      this.cb.onMineHold(true);
     });
-    const endMain = () => {
-      btnMain.classList.remove('pressed');
-      this.cb.onContextActionHold(false);
+    const endMine = () => {
+      btnMine.classList.remove('pressed');
+      this.cb.onMineHold(false);
     };
-    btnMain.addEventListener('pointerup', endMain);
-    btnMain.addEventListener('pointercancel', endMain);
-    btnMain.addEventListener('pointerleave', endMain);
+    btnMine.addEventListener('pointerup', endMine);
+    btnMine.addEventListener('pointercancel', endMine);
+    btnMine.addEventListener('pointerleave', endMine);
+
+    // Dedicated POSER / ACTION button (places or applies active Wrench/Glue/Configurator — never mines)
+    this.btnAction.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.btnAction.classList.add('pressed');
+      this.cb.onPrimaryActionHold(true);
+    });
+    const endAction = () => {
+      this.btnAction.classList.remove('pressed');
+      this.cb.onPrimaryActionHold(false);
+    };
+    this.btnAction.addEventListener('pointerup', endAction);
+    this.btnAction.addEventListener('pointercancel', endAction);
+    this.btnAction.addEventListener('pointerleave', endAction);
   }
 
   public cycleRotation(): void {
@@ -298,15 +368,19 @@ export class TouchControls {
     bindHold('btn-flight-left', 'left');
     bindHold('btn-flight-right', 'right');
 
-    document.getElementById('btn-flight-hover')!.addEventListener('click', (e) => {
+    document.getElementById('btn-flight-hover')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.cb.onFlightToggleHover();
     });
-    document.getElementById('btn-flight-walk')!.addEventListener('click', (e) => {
+    document.getElementById('btn-flight-drills')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.cb.onFlightToggleDrills();
+    });
+    document.getElementById('btn-flight-walk')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.cb.onFlightExitToDeck();
     });
-    document.getElementById('btn-flight-disassemble')!.addEventListener('click', (e) => {
+    document.getElementById('btn-flight-disassemble')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.cb.onFlightDisassemble();
     });
@@ -321,7 +395,6 @@ export class TouchControls {
       this.activeCanvasPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (this.activeCanvasPointers.size === 2) {
-        // Begin pinch-to-zoom!
         this.isPinching = true;
         this.cb.onCanvasActionEnd();
         const pts = Array.from(this.activeCanvasPointers.values());
@@ -383,7 +456,7 @@ export class TouchControls {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
       this.keys.add(e.code);
 
-      if (e.code >= 'Digit1' && e.code <= 'Digit9') {
+      if (e.code >= 'Digit1' && e.code <= 'Digit8') {
         this.cb.onHotbarKey(Number(e.code.slice(5)) - 1);
       } else if (e.code === 'KeyR') {
         this.cycleRotation();

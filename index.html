@@ -70,7 +70,7 @@
   <div id="boot-screen" role="status" aria-live="polite">
     <div class="boot-gear" aria-hidden="true">⚙</div>
     <p class="boot-title">Minecraft 2D × Create</p>
-    <p class="boot-sub">Moteur Cinétique · 400 Blocs · Dirigeables · iPhone 16e</p>
+    <p class="boot-sub">6 Univers · 716 Blocs · Create · Aeronautics · Mekanism · AE2/RS</p>
     <div class="boot-bar-wrap"><div id="boot-bar-fill"></div></div>
     <div id="boot-status">Initialisation du moteur WebKit 60 FPS…</div>
   </div>
@@ -129,34 +129,24 @@
     <!-- Main 60 FPS HTML5 Canvas -->
     <canvas id="game-canvas" aria-label="Monde Minecraft 2D Create"></canvas>
 
-    <!-- Top Status Bar (Safe-area aware) -->
+    <!-- Unified Top Status Bar (Safe-area aware for iPhone 16e Dynamic Island) -->
     <header id="hud-top" class="hud-top">
-      <div class="hud-telemetry" id="hud-telemetry">
+      <div class="hud-left-cluster">
+        <div class="hud-info-pill" id="hud-pill-info">
+          <span class="info-biome" id="stat-biome">Plaines</span>
+          <span class="info-sep">•</span>
+          <span class="info-coords" id="stat-coords">X:0 Y:0</span>
+          <span class="info-sep">•</span>
+          <span class="info-time" id="stat-time">☀ 11h00</span>
+        </div>
         <span class="badge badge-fps" id="stat-fps">60 FPS</span>
-        <span class="badge badge-biome" id="stat-biome">Plaines Verdoyantes</span>
-        <span class="badge badge-coords" id="stat-coords">X:0 Y:0</span>
-        <span class="badge badge-time" id="stat-time">Jour 1</span>
       </div>
 
       <div class="hud-top-actions">
-        <button id="btn-goggles" class="hud-pill active" title="Lunettes d'ingénieur (RPM / SU)" aria-pressed="true">
-          <span class="pill-icon">◉</span><span class="pill-label">Goggles</span>
-        </button>
-        <button id="btn-ponder" class="hud-pill" title="Manuel visuel Ponder (Create)">
-          <span class="pill-icon">⚙</span><span class="pill-label">Ponder</span>
-        </button>
-        <button id="btn-spawn-airship" class="hud-pill pill-brass" title="Construire un dirigeable modèle à proximité">
-          <span class="pill-icon">✈</span><span class="pill-label">Dirigeable</span>
-        </button>
-        <button id="btn-terminal" class="hud-pill" title="Terminal Sans-Fil ME/RS, Spatial AE2 & Mekanism FE/Nucléaire">
-          <span class="pill-icon">⚡</span><span class="pill-label">ME/Mek</span>
-        </button>
-        <button id="btn-save" class="hud-pill" title="Sauvegarder le monde">
-          <span class="pill-icon">💾</span><span class="pill-label">Save</span>
-        </button>
-        <button id="btn-menu" class="hud-pill" title="Options & Monde">
-          <span class="pill-icon">☰</span>
-        </button>
+        <button id="btn-save" class="hud-icon-btn" title="Sauvegarde rapide" aria-label="Sauvegarder">💾</button>
+        <button id="btn-goggles" class="hud-icon-btn active" title="Lunettes d'Ingénieur & Overlay Réseaux (RPM / FE / AE2)" aria-pressed="true" aria-label="Overlay Réseaux">◉</button>
+        <button id="btn-zoom" class="hud-icon-btn" title="Changer le niveau de zoom" aria-label="Zoom caméra">🔍</button>
+        <button id="btn-menu" class="hud-icon-btn" title="Menu, Paramètres & Générateurs" aria-label="Menu">☰</button>
       </div>
     </header>
 
@@ -172,224 +162,233 @@
     <!-- Toast Notification Banner -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    <!-- Left Touch Zone: Virtual Analog Stick -->
+    <!-- Left Touch Zone: Virtual Analog Stick + Jump -->
     <div id="touch-left" class="touch-zone touch-left">
       <div id="joystick-base" class="joystick-base" aria-label="Stick de déplacement">
         <div class="joystick-ring"></div>
         <div id="joystick-knob" class="joystick-knob"></div>
       </div>
-      <button id="btn-jump" class="touch-circle-sm" aria-label="Sauter">▲</button>
+      <button id="btn-jump" class="touch-circle-sm" aria-label="Sauter / Jetpack">▲</button>
     </div>
 
-    <!-- Right Touch Zone: Contextual Action Cluster -->
+    <!-- Right Touch Zone: Compact Tool Sidebar + Separated MINER & POSER/ACTION Buttons -->
     <div id="touch-right" class="touch-zone touch-right">
-      <div class="action-cluster">
-        <div class="action-row-top">
-          <button id="btn-layer" class="touch-chip" title="Calque Avant / Mur de fond">AVANT</button>
-          <button id="btn-rotate" class="touch-chip" title="Pivoter dalle / escalier / machine">↻ 0°</button>
+      <div class="right-controls-layout">
+        <div id="tool-sidebar" class="tool-sidebar" aria-label="Outils rapides">
+          <button id="btn-layer" class="side-tool-btn side-tool-text" title="Calque Avant / Fond">AVANT</button>
+          <button id="btn-rotate" class="side-tool-btn side-tool-text" title="Pivoter bloc / machine">↻ 0°</button>
+          <div class="side-tool-row">
+            <button id="btn-mode-wrench" class="side-tool-btn touch-mode" data-mode="wrench" title="Clé à molette Create">🔧</button>
+            <button id="btn-mode-glue" class="side-tool-btn touch-mode" data-mode="glue" title="Super Glue">🧪</button>
+          </div>
+          <div class="side-tool-row">
+            <button id="btn-mode-config" class="side-tool-btn touch-mode" data-mode="configurator" title="Configurateur Mekanism / Inspecter Machine">⚙</button>
+            <button id="btn-wireless-grid" class="side-tool-btn side-tool-accent" title="Terminal Sans-Fil ME/RS & Mekanism">⚡</button>
+          </div>
         </div>
-        <div class="action-row-mid">
-          <button id="btn-mode-mine" class="touch-mode active" data-mode="mine" title="Miner">⛏</button>
-          <button id="btn-mode-place" class="touch-mode" data-mode="place" title="Poser bloc">▣</button>
-          <button id="btn-mode-wrench" class="touch-mode" data-mode="wrench" title="Clé à molette Create">🔧</button>
-          <button id="btn-mode-glue" class="touch-mode" data-mode="glue" title="Super Glue">🧪</button>
+
+        <div class="primary-actions">
+          <button id="btn-mine" class="touch-btn-mine" aria-label="Miner">
+            <span class="act-icon">⛏</span>
+            <span class="act-label">MINER</span>
+          </button>
+          <button id="btn-action" class="touch-btn-action" aria-label="Poser ou utiliser l'outil actif">
+            <span id="action-main-icon" class="act-icon">▣</span>
+            <span id="action-main-label" class="act-label">POSER</span>
+          </button>
         </div>
-        <button id="btn-context-action" class="touch-action-main" aria-label="Action contextuelle">
-          <span id="action-main-icon">⛏</span>
-          <span id="action-main-label">MINER</span>
-        </button>
       </div>
     </div>
 
-    <!-- Airship Piloting HUD (shown when piloting a flying contraption) -->
+    <!-- Vehicle Piloting HUD (replaces ground stick & mining buttons in flight/rover mode) -->
     <div id="flight-hud" class="flight-hud hidden">
       <div class="flight-telemetry">
         <div class="flight-title">
-          <span>⚙ POSTE DE PILOTAGE</span>
+          <span id="flight-vehicle-name">⚙ POSTE DE PILOTAGE</span>
           <span id="flight-status-tag" class="flight-tag">EN VOL</span>
         </div>
         <div class="flight-metrics">
           <div><span class="m-lbl">ALT</span> <strong id="flight-alt">0m</strong></div>
-          <div><span class="m-lbl">VIT</span> <strong id="flight-spd">0.0</strong></div>
+          <div><span class="m-lbl">V-VIT</span> <strong id="flight-vspd">0.0</strong></div>
+          <div><span class="m-lbl">H-VIT</span> <strong id="flight-hspd">0.0</strong></div>
+          <div><span class="m-lbl">ASSIETTE</span> <strong id="flight-pitch">0°</strong></div>
+          <div><span class="m-lbl">PORT.</span> <strong id="flight-lift">0%</strong></div>
           <div><span class="m-lbl">MASSE</span> <strong id="flight-mass">0t</strong></div>
-          <div><span class="m-lbl">PORTANCE</span> <strong id="flight-lift">0%</strong></div>
-          <div><span class="m-lbl">POUSSÉE</span> <strong id="flight-thrust">0%</strong></div>
         </div>
       </div>
 
       <div class="flight-controls-left">
-        <button id="btn-flight-up" class="flight-btn flight-btn-lg">▲ ALT +</button>
-        <button id="btn-flight-down" class="flight-btn flight-btn-lg">▼ ALT −</button>
+        <button id="btn-flight-up" class="flight-btn flight-btn-lg">▲ +GAZ</button>
+        <button id="btn-flight-down" class="flight-btn flight-btn-lg">▼ −GAZ</button>
+        <button id="btn-flight-hover" class="flight-btn flight-btn-accent active">STAB ON</button>
       </div>
 
       <div class="flight-controls-right">
         <div class="flight-lr">
-          <button id="btn-flight-left" class="flight-btn">◄ GAUCHE</button>
-          <button id="btn-flight-right" class="flight-btn">DROITE ►</button>
+          <button id="btn-flight-left" class="flight-btn flight-btn-dir">◄</button>
+          <button id="btn-flight-right" class="flight-btn flight-btn-dir">►</button>
         </div>
         <div class="flight-util">
-          <button id="btn-flight-hover" class="flight-btn flight-btn-accent active">STAB ON</button>
+          <button id="btn-flight-drills" class="flight-btn flight-btn-accent active">⛏ FORAGE ON</button>
           <button id="btn-flight-walk" class="flight-btn">PONT</button>
           <button id="btn-flight-disassemble" class="flight-btn flight-btn-danger">DÉSASSEMBLER</button>
         </div>
       </div>
     </div>
 
-    <!-- Bottom Touch Hotbar (9 slots + Inventory button) -->
+    <!-- Floating Block Name & Universe Fade Label above Hotbar -->
+    <div id="hotbar-toast" class="hotbar-toast" aria-live="polite"></div>
+
+    <!-- Bottom Touch Hotbar (8 slots + SAC button) -->
     <nav id="hud-bottom" class="hud-bottom" aria-label="Barre d'accès rapide">
       <div id="hotbar-slots" class="hotbar-slots"></div>
-      <button id="btn-inventory" class="hotbar-inv-btn" title="Inventaire, Craft & 400 Blocs">
+      <button id="btn-inventory" class="hotbar-inv-btn" title="Atelier : Sac, Craft, Machines & Ponder">
         <span class="inv-dots">:::</span>
         <span class="inv-label">SAC</span>
       </button>
     </nav>
 
-    <!-- Modal: Inventory / Crafting / Create Recipes / 400-Block Browser -->
+    <!-- Unified Modal: Atelier (Sac / Craft / Machine Active / Ponder) -->
     <section id="modal-inventory" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inv-modal-title">
-      <div class="modal-panel">
-        <div class="modal-header">
-          <h1 id="inv-modal-title">Atelier & Inventaire</h1>
-          <div class="modal-tabs" id="inv-tabs">
-            <button class="tab-btn active" data-tab="inventory">Inventaire</button>
-            <button class="tab-btn" data-tab="craft">Craft & Create</button>
-            <button class="tab-btn" data-tab="catalog">400 Blocs</button>
-          </div>
+      <div class="modal-panel atelier-panel">
+        <div class="modal-header atelier-header">
+          <h1 id="inv-modal-title">Atelier</h1>
           <button id="btn-close-inventory" class="modal-close" aria-label="Fermer">✕</button>
         </div>
 
-        <!-- Tab: Player Inventory -->
-        <div id="tab-inventory" class="modal-body tab-pane active">
+        <!-- Full-Width 4-Tab Bar directly below header (Zero Overlap on iPhone 16e) -->
+        <div class="atelier-tabs" id="atelier-tabs" role="tablist">
+          <button class="atelier-tab active" data-tab="sac" role="tab">🎒 Sac</button>
+          <button class="atelier-tab" data-tab="craft" role="tab">🔨 Craft</button>
+          <button class="atelier-tab" data-tab="machine" role="tab">⚙ Machine</button>
+          <button class="atelier-tab" data-tab="ponder" role="tab">📘 Ponder</button>
+        </div>
+
+        <!-- Tab 1: Sac / Inventaire & Catalogue Créatif (6 Univers + Sous-catégories) -->
+        <div id="tab-sac" class="modal-body tab-pane active">
+          <div class="sac-topbar">
+            <div class="mode-switch" role="group" aria-label="Mode Sac ou Créatif">
+              <button id="btn-sac-survival" class="mode-pill active">Survie</button>
+              <button id="btn-sac-creative" class="mode-pill">Créatif (716)</button>
+            </div>
+            <input id="sac-search" class="atelier-search" type="search" placeholder="Chercher bloc, item, ID…" autocomplete="off" />
+            <button id="btn-refill-kit" class="btn-brass-sm" title="Recharger le Kit Ingénieur">+ Kit</button>
+          </div>
+
+          <div id="sac-universes" class="chip-scroll-row universe-row" aria-label="Univers"></div>
+          <div id="sac-subcats" class="chip-scroll-row subcat-row" aria-label="Sous-catégories"></div>
+
           <div class="inv-info-bar">
-            <span id="inv-selected-name">Sélectionnez un slot pour l'assigner à la hotbar</span>
-            <button id="btn-refill-kit" class="btn-brass-sm">+ Kit Ingénieur Create</button>
+            <span id="inv-selected-name">Touchez un slot pour l'assigner à la barre rapide</span>
           </div>
           <div id="inventory-grid" class="inventory-grid"></div>
         </div>
 
-        <!-- Tab: Crafting & Create Machine Recipes -->
+        <!-- Tab 2: Craft & Machines (6 Univers + Sous-catégories + Recherche + x1 / x10) -->
         <div id="tab-craft" class="modal-body tab-pane">
-          <div class="craft-filters" id="craft-filters">
-            <button class="filter-chip active" data-station="all">Toutes</button>
-            <button class="filter-chip" data-station="hand">Établi</button>
-            <button class="filter-chip" data-station="press">Presse</button>
-            <button class="filter-chip" data-station="mixer">Mélangeur</button>
-            <button class="filter-chip" data-station="mill">Meule/Broyage</button>
-            <button class="filter-chip" data-station="airship">Dirigeable</button>
+          <div class="craft-topbar">
+            <input id="craft-search" class="atelier-search" type="search" placeholder="Rechercher une recette (laiton, moteur, fission, cell)…" autocomplete="off" />
           </div>
+          <div id="craft-universes" class="chip-scroll-row universe-row" aria-label="Univers Craft"></div>
+          <div id="craft-subcats" class="chip-scroll-row subcat-row" aria-label="Sous-catégories Craft"></div>
           <div id="craft-list" class="craft-list"></div>
         </div>
 
-        <!-- Tab: Full Block Registry Browser (400 base + all 4 mod modules) -->
-        <div id="tab-catalog" class="modal-body tab-pane">
-          <div class="catalog-toolbar">
-            <input id="catalog-search" type="search" placeholder="Rechercher un bloc/item (ex: levitite, fission, me_drive, press, escalier)..." autocomplete="off" />
-            <div class="catalog-cats" id="catalog-cats">
-              <button id="catalog-all-btn" class="filter-chip active" data-cat="all">Tous</button>
-              <button class="filter-chip" data-cat="natural">Naturels</button>
-              <button class="filter-chip" data-cat="architectural">Architecture</button>
-              <button class="filter-chip" data-cat="create">Create</button>
-              <button class="filter-chip" data-cat="aeronautics">Aeronautics</button>
-              <button class="filter-chip" data-cat="mekanism">Mekanism</button>
-              <button class="filter-chip" data-cat="storage">AE2 / RS</button>
-              <button class="filter-chip" data-cat="functional">Fonctionnels</button>
+        <!-- Tab 3: Machine Active (Inspecteur Machine + Grid ME/RS + Autocraft/Spatial + Mekanism FE/Nucléaire) -->
+        <div id="tab-machine" class="modal-body tab-pane">
+          <div id="machine-subtabs" class="chip-scroll-row subcat-row">
+            <button class="filter-chip active" data-mtab="context">Machine Ciblée</button>
+            <button class="filter-chip" data-mtab="storage">Grid ME/RS</button>
+            <button class="filter-chip" data-mtab="autocraft">Autocraft & Spatial</button>
+            <button class="filter-chip" data-mtab="mekanism">Mekanism FE / Nucléaire</button>
+          </div>
+
+          <!-- Sub-pane: Active World Machine Inspector -->
+          <div id="mtab-context" class="machine-subpane active">
+            <div id="active-machine-panel" class="active-machine-panel"></div>
+          </div>
+
+          <!-- Sub-pane: Unified AE2/RS Wireless Storage Grid -->
+          <div id="mtab-storage" class="machine-subpane">
+            <div class="tech-status-bar" id="me-status-bar"></div>
+            <div class="tech-toolbar">
+              <input id="me-search" class="atelier-search" type="search" placeholder="Filtrer le stockage ME/RS…" autocomplete="off" />
+              <button id="btn-me-deposit-all" class="btn-brass-sm">Tout Déposer</button>
             </div>
+            <div id="me-storage-grid" class="inventory-grid"></div>
           </div>
-          <div id="catalog-grid" class="catalog-grid"></div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Modal: Unified AE2/RS Digital Storage Terminal & Mekanism FE/Nuclear Control -->
-    <section id="modal-tech" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tech-title">
-      <div class="modal-panel">
-        <div class="modal-header">
-          <h2 id="tech-title">⚡ Réseau ME/RS & Mekanism</h2>
-          <div class="modal-tabs" id="tech-tabs">
-            <button class="tab-btn active" data-tech-tab="storage">Grid ME/RS</button>
-            <button class="tab-btn" data-tech-tab="autocraft">Autocraft & Spatial</button>
-            <button class="tab-btn" data-tech-tab="mekanism">Mekanism FE/Nucléaire</button>
-          </div>
-          <button id="btn-close-tech" class="modal-close" aria-label="Fermer">✕</button>
-        </div>
-
-        <!-- Tech Tab 1: Unified AE2/RS Storage Grid (Wireless, usable in flight!) -->
-        <div id="tech-tab-storage" class="modal-body tab-pane active">
-          <div class="tech-status-bar" id="me-status-bar"></div>
-          <div class="tech-toolbar">
-            <input id="me-search" type="search" placeholder="Filtrer le stockage numérique ME/RS…" autocomplete="off" />
-            <button id="btn-me-deposit-all" class="btn-brass-sm">Tout Déposer</button>
-            <button id="btn-me-toggle-channels" class="btn-iron">Canaux AE2 : OFF</button>
-          </div>
-          <div id="me-storage-grid" class="catalog-grid"></div>
-        </div>
-
-        <!-- Tech Tab 2: Autocrafting CPUs, 4-Press Inscriber & AE2 Spatial Storage -->
-        <div id="tech-tab-autocraft" class="modal-body tab-pane">
-          <div class="tech-card-row">
-            <div class="tech-card">
-              <h3>Stockage Spatial AE2 (Capture de Pièce)</h3>
-              <p id="spatial-status" class="tech-dim">Aucune salle capturée dans la Cellule Spatiale.</p>
-              <div class="menu-btn-group">
-                <button id="btn-spatial-capture" class="btn-brass-sm">Capturer Salle (11×7)</button>
-                <button id="btn-spatial-deploy" class="btn-iron">Redéployer Ici</button>
+          <!-- Sub-pane: Autocrafting CPU & AE2 Spatial Capture -->
+          <div id="mtab-autocraft" class="machine-subpane">
+            <div class="tech-card-row">
+              <div class="tech-card">
+                <h3>Stockage Spatial AE2 (11×7)</h3>
+                <p id="spatial-status" class="tech-dim">Aucune salle capturée dans la Cellule Spatiale.</p>
+                <div class="menu-btn-group">
+                  <button id="btn-spatial-capture" class="btn-brass-sm">Capturer Salle</button>
+                  <button id="btn-spatial-deploy" class="btn-iron">Redéployer Ici</button>
+                </div>
+              </div>
+              <div class="tech-card">
+                <h3>File d'Autocrafting CPU</h3>
+                <div id="me-craft-queue" class="tech-dim">Aucune tâche en cours.</div>
               </div>
             </div>
-            <div class="tech-card">
-              <h3>File d'Autocrafting CPU</h3>
-              <div id="me-craft-queue" class="tech-dim">Aucune tâche en cours.</div>
+            <h3 class="tech-subhead">Schémas & Crafting Grid</h3>
+            <div id="me-autocraft-list" class="craft-list"></div>
+          </div>
+
+          <!-- Sub-pane: Mekanism FE/J, Gases & Nuclear Dashboard -->
+          <div id="mtab-mekanism" class="machine-subpane">
+            <div id="mek-dashboard" class="mek-dashboard"></div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Encyclopédie Visuelle Ponder (classée par Univers) -->
+        <div id="tab-ponder" class="modal-body tab-pane">
+          <div id="ponder-universes" class="chip-scroll-row universe-row"></div>
+          <div class="ponder-layout">
+            <div class="ponder-sidebar" id="ponder-chapters"></div>
+            <div class="ponder-stage">
+              <canvas id="ponder-canvas" width="520" height="270"></canvas>
+              <div id="ponder-caption" class="ponder-caption"></div>
             </div>
           </div>
-          <h3 class="tech-subhead">Schémas & Crafting Grid (Remplissage tactile auto)</h3>
-          <div id="me-autocraft-list" class="craft-list"></div>
-        </div>
-
-        <!-- Tech Tab 3: Mekanism FE/J Grid, Gases & Nuclear Fission/Fusion/SPS -->
-        <div id="tech-tab-mekanism" class="modal-body tab-pane">
-          <div id="mek-dashboard" class="mek-dashboard"></div>
         </div>
       </div>
     </section>
 
-    <!-- Modal: Interactive Ponder Guide (Create Visual Manual) -->
-    <section id="modal-ponder" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ponder-title">
-      <div class="modal-panel modal-ponder">
-        <div class="modal-header">
-          <h2 id="ponder-title">⚙ Ponder — Manuel Visuel Create</h2>
-          <button id="btn-close-ponder" class="modal-close" aria-label="Fermer">✕</button>
-        </div>
-        <div class="ponder-layout">
-          <div class="ponder-sidebar" id="ponder-chapters"></div>
-          <div class="ponder-stage">
-            <canvas id="ponder-canvas" width="520" height="270"></canvas>
-            <div id="ponder-caption" class="ponder-caption"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Modal: World Options & Controls Help -->
+    <!-- Modal: Menu, Paramètres (incl. Mode Canaux AE2) & Générateurs -->
     <section id="modal-menu" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="menu-title">
       <div class="modal-panel modal-compact">
-        <div class="modal-header">
-          <h2 id="menu-title">Menu & Monde</h2>
+        <div class="modal-header atelier-header">
+          <h2 id="menu-title">Menu & Paramètres</h2>
           <button id="btn-close-menu" class="modal-close" aria-label="Fermer">✕</button>
         </div>
         <div class="modal-body menu-body">
           <div class="menu-section">
-            <h3>Gestion du Monde & Structures Mods</h3>
+            <h3>Paramètres Réseaux & Sauvegarde</h3>
             <div class="menu-row">
               <label for="input-seed">Graine (Seed)</label>
               <input id="input-seed" type="text" value="create2026" />
             </div>
             <div class="menu-btn-group">
-              <button id="btn-menu-save" class="btn-brass">Sauvegarder (IndexedDB)</button>
+              <button id="btn-menu-save" class="btn-brass">💾 Sauvegarder</button>
+              <button id="btn-menu-ae2-channels" class="btn-iron">Mode Canaux AE2 : OFF</button>
               <button id="btn-menu-new-world" class="btn-iron">Nouveau Monde</button>
-              <button id="btn-menu-demo-factory" class="btn-iron">Usine Create</button>
-              <button id="btn-menu-demo-airship" class="btn-brass">Dirigeable Air</button>
-              <button id="btn-menu-demo-rover" class="btn-brass">Rover Tunnelier</button>
-              <button id="btn-menu-demo-mek" class="btn-iron">Labo Mekanism</button>
-              <button id="btn-menu-demo-me" class="btn-iron">Salle ME/RS Spatiale</button>
-              <button id="btn-menu-demo-meteor" class="btn-iron">Météorite AE2</button>
+              <button id="btn-menu-open-ponder" class="btn-iron">📘 Guide Ponder</button>
+            </div>
+          </div>
+
+          <div class="menu-section">
+            <h3>Générateurs Rapides (Mods)</h3>
+            <div class="menu-btn-group">
+              <button id="btn-menu-demo-factory" class="btn-iron">⚙ Usine Create</button>
+              <button id="btn-menu-demo-airship" class="btn-brass">✈ Dirigeable Air</button>
+              <button id="btn-menu-demo-rover" class="btn-brass">🚜 Rover Tunnelier</button>
+              <button id="btn-menu-demo-mek" class="btn-iron">☢ Labo Mekanism</button>
+              <button id="btn-menu-demo-me" class="btn-iron">⚡ Salle ME/RS Spatiale</button>
+              <button id="btn-menu-demo-meteor" class="btn-iron">☄ Météorite AE2</button>
             </div>
           </div>
 
@@ -401,10 +400,10 @@
           <div class="menu-section">
             <h3>Contrôles iPhone 16e & Clavier</h3>
             <ul class="controls-help">
-              <li><strong>Déplacement :</strong> Stick gauche ou <code>A/D</code> / <code>Q/D</code> + <code>Espace</code> (Jetpack H₂ en vol si équipé !)</li>
-              <li><strong>Miner / Poser :</strong> Tap sur le monde ou bouton contextuel droit (Atomic Disassembler = ×5, Extendo Grip = portée 18)</li>
-              <li><strong>Clé à molette (🔧) :</strong> Pivoter machines/escaliers, assembler un <strong>Dirigeable / Rover / Tunnelier</strong> (Poste, Assembleur Physique, Volant), ou ouvrir un Terminal ME/RS.</li>
-              <li><strong>Terminal Sans-Fil (⚡) :</strong> Accès ME/RS, Autocrafting, Spatial AE2 et Mekanism FE/Nucléaire même en plein vol !</li>
+              <li><strong>Déplacement :</strong> Stick gauche ou <code>Q/D</code> / <code>A/D</code> + <code>▲</code> / <code>Espace</code> (Jetpack H₂ en vol).</li>
+              <li><strong>MINER vs POSER :</strong> Deux boutons séparés à droite pour éviter de casser un bloc par erreur en plaçant ou en ouvrant une machine.</li>
+              <li><strong>Outils Latéraux :</strong> <strong>AVANT/FOND</strong>, <strong>↻ 0–270°</strong>, <strong>Clé (🔧)</strong>, <strong>Glue (🧪)</strong>, <strong>Configurateur (⚙)</strong> et <strong>Grid Sans-Fil (⚡)</strong>.</li>
+              <li><strong>Machine Active :</strong> Touchez une machine avec <strong>🔧</strong> ou <strong>⚙</strong> pour ouvrir directement son panneau dans l'Atelier.</li>
             </ul>
           </div>
         </div>

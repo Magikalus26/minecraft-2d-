@@ -1,5 +1,5 @@
 // ============================================================================
-// main.ts — 60 FPS Game Loop, Chunk Engine, Create Integration, Airships & Autosave
+// main.ts — 60 FPS Game Loop, Chunk Engine, Create + 4 Mods, Airships & iPhone 16e UI
 // ============================================================================
 
 import { BLOCKS, ID, drawBlockIconToCanvas, getBlock, getTextureAtlas } from './blocks/BlockRegistry';
@@ -13,6 +13,7 @@ import { PlayerState, createPlayer, stepPlayerPhysics } from './physics/PlayerPh
 import { ChunkRenderer } from './rendering/ChunkRenderer';
 import { InventoryUI } from './ui/InventoryUI';
 import { LayerMode, ToolMode, TouchControls } from './ui/TouchControls';
+import { getPrimaryUniverse } from './ui/UniverseTaxonomy';
 import { clearWorldState, loadWorldState, saveWorldState } from './world/SaveSystem';
 import { BIOME_CATALOG, BIOME_ORDER, BiomeId, WORLD_HEIGHT, World } from './world/WorldGenerator';
 
@@ -23,6 +24,8 @@ declare global {
     __SHOW_MOBILE_ERROR__?: (title: string, detail: unknown) => void;
   }
 }
+
+type MachineSubTab = 'context' | 'storage' | 'autocraft' | 'mekanism';
 
 // ============================================================================
 // Lightweight Procedural WebAudio Synth (Zero External Assets, iOS-Safe)
@@ -111,10 +114,17 @@ class MinecraftCreateGame {
   private pointerScreenY = 0;
   private pointerActive = false;
   private pointerButton = 0;
-  private contextHold = false;
+  private pointerStartedOnTerrain = false;
+  private mineButtonHold = false;
+  private primaryActionHold = false;
   private hoverTile: { x: number; y: number } | null = null;
   private miningTarget: { x: number; y: number; progress: number } | null = null;
   private placeCooldown = 0;
+
+  // Active Machine Inspector State (inside Atelier -> Machine tab)
+  private activeMachineSubTab: MachineSubTab = 'context';
+  private inspectedMachineTile: { x: number; y: number } | null = null;
+  private saveFlashTimer: number | null = null;
 
   // Timers & FPS Telemetry
   private lastFrameTime = performance.now();
@@ -143,7 +153,11 @@ class MinecraftCreateGame {
     this.cameraX = this.player.x;
     this.cameraY = this.player.y - 2;
 
-    this.inventory = new InventoryUI((msg, warn) => this.showToast(msg, warn));
+    this.inventory = new InventoryUI(
+      (msg, warn) => this.showToast(msg, warn),
+      () => this.renderMachineTab(),
+    );
+
     this.controls = new TouchControls(this.canvas, {
       onModeChange: (mode) => this.onModeChange(mode),
       onLayerToggle: (layer) => this.onLayerToggle(layer),
@@ -153,14 +167,20 @@ class MinecraftCreateGame {
       onCanvasActionMove: (sx, sy) => this.handleCanvasPointerMove(sx, sy),
       onCanvasActionEnd: () => {
         this.pointerActive = false;
+        this.pointerStartedOnTerrain = false;
         this.miningTarget = null;
       },
-      onContextActionHold: (active) => {
-        this.contextHold = active;
+      onMineHold: (active) => {
+        this.mineButtonHold = active;
         if (!active) this.miningTarget = null;
-        if (active) this.triggerContextualTap();
       },
+      onPrimaryActionHold: (active) => {
+        this.primaryActionHold = active;
+        if (active) this.triggerPrimaryActionButton();
+      },
+      onOpenWirelessGrid: () => this.openAtelierMachine('storage'),
       onFlightToggleHover: () => this.toggleActiveShipHover(),
+      onFlightToggleDrills: () => this.toggleActiveShipDrills(),
       onFlightExitToDeck: () => this.exitHelmToDeck(),
       onFlightDisassemble: () => this.disassembleActiveShip(),
       onHotbarKey: (slot) => this.inventory.selectSlot(slot),
@@ -171,7 +191,7 @@ class MinecraftCreateGame {
     });
 
     this.bindTopHudAndMenu();
-    this.bindTechTerminalModal();
+    this.bindAtelierMachineTab();
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
     window.addEventListener('orientationchange', () => setTimeout(() => this.handleResize(), 120));
@@ -206,11 +226,13 @@ class MinecraftCreateGame {
         this.cameraX = this.player.x;
         this.cameraY = this.player.y - 2;
         (document.getElementById('input-seed') as HTMLInputElement).value = saved.seedStr;
+        this.syncAe2ChannelButtons();
         this.showToast(`Monde chargé (${BLOCKS.length} blocs, seed: ${saved.seedStr})`);
       } else {
         window.__SET_BOOT_PROGRESS__?.(78, 'Construction atelier Create & dirigeable…');
         this.setupFreshStarterWorld();
-        this.showToast(`Bienvenue ! ${BLOCKS.length} blocs prêts (Create, Aeronautics, Mekanism, AE2/RS).`);
+        this.syncAe2ChannelButtons();
+        this.showToast(`Bienvenue ! 6 Univers · ${BLOCKS.length} blocs prêts.`);
       }
 
       window.__SET_BOOT_PROGRESS__?.(100, 'Moteur cinétique prêt (60 FPS) !');
@@ -230,10 +252,8 @@ class MinecraftCreateGame {
   }
 
   private setupFreshStarterWorld(): void {
-    // Generate immediate surroundings
     for (let cx = -3; cx <= 3; cx++) this.world.ensureColumn(cx);
     const spawnY = this.world.getSurfaceY(0);
-    // Flatten spawn terrace
     for (let x = -3; x <= 3; x++) {
       for (let dy = 1; dy <= 6; dy++) this.world.setBlock(x, spawnY - dy, ID.AIR);
       this.world.setBlock(x, spawnY, ID.GRASS);
@@ -242,12 +262,10 @@ class MinecraftCreateGame {
     this.cameraX = this.player.x;
     this.cameraY = this.player.y - 2;
 
-    // Build starter Create kinetic workshop to the right (+10) & docked glued Airship to the left (-12)
     this.world.buildDemoFactory(10);
     const shipY = this.world.getSurfaceY(-12) - 3;
     this.world.buildDemoAirship(-12, shipY);
 
-    // Drop sample ingots onto the factory's Depot & Basin so automation runs right away!
     const factorySurf = this.world.getSurfaceY(10);
     this.kinetics.spawnBeltItem(12.5, factorySurf - 1.2, ID.IRON_INGOT, 4);
     this.kinetics.spawnBeltItem(15.5, factorySurf - 2.2, ID.COPPER_INGOT, 4);
@@ -255,7 +273,7 @@ class MinecraftCreateGame {
   }
 
   private handleResize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2); // Cap 2x for 60 FPS battery efficiency on iPhone 16e
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const vv = window.visualViewport;
     this.viewportW = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
     this.viewportH = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
@@ -280,15 +298,81 @@ class MinecraftCreateGame {
     };
   }
 
+  private getPlayerReach(): number {
+    return this.inventory.countItem(this.createExt.ids.EXTENDO_GRIP) > 0 ? 18.5 : 10.5;
+  }
+
   private getReachTargetTile(): { x: number; y: number } {
     if (this.hoverTile) {
       const dist = Math.hypot(this.hoverTile.x + 0.5 - this.player.x, this.hoverTile.y + 0.5 - (this.player.y - 0.9));
-      if (dist <= 9.5) return this.hoverTile;
+      if (dist <= this.getPlayerReach()) return this.hoverTile;
     }
     return {
       x: Math.floor(this.player.x + this.player.facing * 1.4),
       y: Math.floor(this.player.y - 0.8),
     };
+  }
+
+  private isInteractiveMachineBlock(blockId: number): boolean {
+    if (blockId === ID.AIR) return false;
+    const def = getBlock(blockId);
+    return Boolean(
+      def.kinetic?.role === 'machine' ||
+      def.kinetic?.role === 'generator' ||
+      def.contraption?.isHelm ||
+      def.contraption?.isAssembler ||
+      def.mekanism?.role === 'machine' ||
+      def.mekanism?.role === 'reactor' ||
+      def.mekanism?.role === 'miner' ||
+      def.mekanism?.role === 'multiblock' ||
+      def.mekanism?.role === 'generator' ||
+      def.storage?.role === 'controller' ||
+      def.storage?.role === 'terminal' ||
+      def.storage?.role === 'inscriber' ||
+      def.storage?.role === 'spatial' ||
+      blockId === ID.CRAFTING_TABLE ||
+      blockId === ID.FURNACE ||
+      def.key === 'blast_furnace',
+    );
+  }
+
+  private canPlaceAt(tx: number, ty: number): boolean {
+    if (ty < 1 || ty >= WORLD_HEIGHT - 2) return false;
+    const selectedId = this.inventory.getSelectedBlockId();
+    if (selectedId <= 0) return false;
+    const dist = Math.hypot(tx + 0.5 - this.player.x, ty + 0.5 - (this.player.y - 0.9));
+    if (dist > this.getPlayerReach()) return false;
+
+    const existingId = this.world.getBlockId(tx, ty);
+    const selDef = getBlock(selectedId);
+
+    if (
+      selDef.shape === 'item' ||
+      existingId === ID.DEPOT ||
+      existingId === ID.BASIN ||
+      existingId === ID.MECHANICAL_BELT ||
+      existingId === ID.MILLSTONE
+    ) {
+      return true;
+    }
+
+    if (this.controls.layerMode === 'bg') {
+      return true;
+    }
+
+    const existingDef = getBlock(existingId);
+    if (existingId !== ID.AIR && existingDef.shape !== 'fluid') return false;
+
+    if (selDef.solid) {
+      const hw = this.player.width * 0.45;
+      const overlapsPlayer =
+        tx < this.player.x + hw &&
+        tx + 1 > this.player.x - hw &&
+        ty < this.player.y &&
+        ty + 1 > this.player.y - this.player.height;
+      if (overlapsPlayer) return false;
+    }
+    return true;
   }
 
   private handleCanvasPointerStart(sx: number, sy: number, button: number): void {
@@ -297,9 +381,10 @@ class MinecraftCreateGame {
     this.pointerScreenY = sy;
     this.pointerActive = true;
     this.pointerButton = button;
+    this.pointerStartedOnTerrain = false;
     this.hoverTile = this.screenToWorldTile(sx, sy);
 
-    // Check if tapping a flying contraption's helm to mount & pilot it!
+    // Tap a flying contraption's helm to mount & pilot it!
     const wf = this.screenToWorldFloat(sx, sy);
     for (const ent of this.contraptions) {
       const helm = ent.getHelmWorldCenter();
@@ -310,13 +395,60 @@ class MinecraftCreateGame {
       }
     }
 
-    // Desktop right-click automatically places or uses wrench; left-click uses selected mode
+    const tx = this.hoverTile.x;
+    const ty = this.hoverTile.y;
+
+    // Desktop right-click always places or opens targeted machine
     if (button === 2) {
-      this.performPlaceOrInteract(this.hoverTile.x, this.hoverTile.y);
+      const existingId = this.world.getBlockId(tx, ty);
+      if (this.isInteractiveMachineBlock(existingId) && this.controls.layerMode === 'fg') {
+        this.openMachinePanelForTile(tx, ty);
+      } else {
+        this.performPlaceOrInteract(tx, ty);
+      }
       return;
     }
 
-    this.triggerModeAt(this.hoverTile.x, this.hoverTile.y);
+    // Special tool modes execute directly on tap
+    const mode = this.controls.toolMode;
+    if (mode === 'wrench') {
+      this.triggerModeAt(tx, ty);
+      return;
+    }
+    if (mode === 'glue') {
+      this.triggerModeAt(tx, ty);
+      return;
+    }
+    if (mode === 'configurator') {
+      this.performConfiguratorAction(tx, ty);
+      return;
+    }
+
+    // Default 'place' mode on direct canvas tap:
+    // - Tapping empty space (or bg layer) places cleanly without breaking anything
+    // - Tapping an interactive machine opens Atelier -> Machine Active directly
+    // - Holding solid terrain mines smoothly (plus dedicated MINER button is always available)
+    const existingId = this.world.getBlockId(tx, ty);
+    const existingDef = getBlock(existingId);
+
+    if (this.controls.layerMode === 'bg' || existingId === ID.AIR || existingDef.shape === 'fluid') {
+      this.performPlaceOrInteract(tx, ty);
+    } else if (
+      existingId === ID.DEPOT ||
+      existingId === ID.BASIN ||
+      existingId === ID.MECHANICAL_BELT ||
+      existingId === ID.MILLSTONE
+    ) {
+      if (this.inventory.getSelectedBlockId() > 0 && getBlock(this.inventory.getSelectedBlockId()).shape === 'item') {
+        this.performPlaceOrInteract(tx, ty);
+      } else {
+        this.openMachinePanelForTile(tx, ty);
+      }
+    } else if (this.isInteractiveMachineBlock(existingId)) {
+      this.openMachinePanelForTile(tx, ty);
+    } else {
+      this.pointerStartedOnTerrain = true;
+    }
   }
 
   private handleCanvasPointerMove(sx: number, sy: number): void {
@@ -324,20 +456,27 @@ class MinecraftCreateGame {
     this.pointerScreenY = sy;
     this.hoverTile = this.screenToWorldTile(sx, sy);
 
-    // Allow continuous Super Glue painting while dragging!
     if (this.pointerActive && this.controls.toolMode === 'glue') {
       this.applySuperGlue(this.hoverTile.x, this.hoverTile.y, true);
     }
   }
 
-  private triggerContextualTap(): void {
+  private triggerPrimaryActionButton(): void {
     const t = this.getReachTargetTile();
     this.hoverTile = t;
-    this.triggerModeAt(t.x, t.y);
-  }
-
-  private getPlayerReach(): number {
-    return this.inventory.countItem(this.createExt.ids.EXTENDO_GRIP) > 0 ? 18.5 : 10.5;
+    const mode = this.controls.toolMode;
+    if (mode === 'configurator') {
+      this.performConfiguratorAction(t.x, t.y);
+    } else if (mode === 'place') {
+      const existingId = this.world.getBlockId(t.x, t.y);
+      if (this.controls.layerMode === 'fg' && this.isInteractiveMachineBlock(existingId)) {
+        this.openMachinePanelForTile(t.x, t.y);
+      } else {
+        this.performPlaceOrInteract(t.x, t.y);
+      }
+    } else {
+      this.triggerModeAt(t.x, t.y);
+    }
   }
 
   private triggerModeAt(tx: number, ty: number): void {
@@ -354,13 +493,81 @@ class MinecraftCreateGame {
       this.performWrenchAction(tx, ty);
     } else if (mode === 'glue') {
       this.applySuperGlue(tx, ty, false);
+    } else if (mode === 'configurator') {
+      this.performConfiguratorAction(tx, ty);
     }
-    // 'mine' mode is handled continuously in updateMining()
+  }
+
+  private performConfiguratorAction(tx: number, ty: number): void {
+    const dist = Math.hypot(tx + 0.5 - this.player.x, ty + 0.5 - (this.player.y - 0.9));
+    if (dist > this.getPlayerReach()) {
+      this.showToast('Trop loin pour configurer ce bloc.', true);
+      return;
+    }
+    const id = this.world.getBlockId(tx, ty);
+    if (id === ID.AIR) {
+      this.openAtelierMachine('mekanism');
+      return;
+    }
+    const def = getBlock(id);
+    this.sfx.wrench();
+    if (def.storage?.role === 'terminal' || def.storage?.role === 'controller') {
+      this.inspectedMachineTile = { x: tx, y: ty };
+      this.openAtelierMachine('storage');
+      return;
+    }
+    if (def.storage?.role === 'spatial' || def.storage?.role === 'inscriber') {
+      this.inspectedMachineTile = { x: tx, y: ty };
+      this.openAtelierMachine('autocraft');
+      return;
+    }
+    if (def.mekanism?.role === 'reactor' || def.mekanism?.role === 'multiblock' || def.mekanism?.role === 'miner') {
+      this.inspectedMachineTile = { x: tx, y: ty };
+      this.openAtelierMachine('mekanism');
+      return;
+    }
+    if (this.isInteractiveMachineBlock(id) || def.category !== 'natural') {
+      this.openMachinePanelForTile(tx, ty);
+      return;
+    }
+    this.showToast(`Configurateur : ${def.name} (#${def.id})`);
+  }
+
+  private openMachinePanelForTile(tx: number, ty: number): void {
+    const id = this.world.getBlockId(tx, ty);
+    const def = getBlock(id);
+    this.inspectedMachineTile = { x: tx, y: ty };
+
+    if (id === ID.CRAFTING_TABLE) {
+      this.inventory.openAtelierTab('craft');
+      return;
+    }
+    if (def.storage?.role === 'terminal' || def.storage?.role === 'controller') {
+      this.openAtelierMachine('storage');
+      return;
+    }
+    if (def.storage?.role === 'spatial') {
+      this.openAtelierMachine('autocraft');
+      return;
+    }
+    this.openAtelierMachine('context');
+  }
+
+  private openAtelierMachine(subTab: MachineSubTab): void {
+    this.activeMachineSubTab = subTab;
+    this.inventory.openAtelierTab('machine');
+    this.switchMachineSubTab(subTab);
   }
 
   private performPlaceOrInteract(tx: number, ty: number): void {
     if (this.placeCooldown > 0) return;
     if (ty < 1 || ty >= WORLD_HEIGHT - 2) return;
+
+    const dist = Math.hypot(tx + 0.5 - this.player.x, ty + 0.5 - (this.player.y - 0.9));
+    if (dist > this.getPlayerReach()) {
+      this.showToast('Trop loin pour poser ce bloc.', true);
+      return;
+    }
 
     const selectedId = this.inventory.getSelectedBlockId();
     if (selectedId <= 0) {
@@ -412,11 +619,10 @@ class MinecraftCreateGame {
       return;
     }
 
-    // Foreground placement: allow replacing air or fluids
+    // Foreground placement
     const existingDef = getBlock(existingId);
     if (existingId !== ID.AIR && existingDef.shape !== 'fluid') return;
 
-    // Prevent suffocating inside newly placed solid block
     if (selDef.solid) {
       const hw = this.player.width * 0.45;
       const overlapsPlayer =
@@ -441,24 +647,13 @@ class MinecraftCreateGame {
     if (id === ID.AIR) return;
     const def = getBlock(id);
 
-    // 1. Airship Helm / Aeronautics Physics Assembler / Steering Wheel / Pilot Seat -> Assemble!
+    // 1. Airship Helm / Aeronautics Physics Assembler -> Assemble!
     if (def.contraption?.isHelm || def.contraption?.isAssembler) {
-      const ship = ContraptionEntity.assembleFromWorld(this.world, tx, ty, this.nextContraptionId++);
-      if (!ship) {
-        this.showToast('Impossible d\'assembler le véhicule.', true);
-        return;
-      }
-      this.contraptions.push(ship);
-      this.mountContraption(ship);
-      this.sfx.launch();
-      const kind = ship.hasBorehead ? 'Tunnelier' : ship.hasOffroadWheels ? 'Rover' : 'Dirigeable';
-      this.showToast(
-        `${kind} assemblé ! (${ship.blocks.length} blocs • Portance ${ship.getLiftPercent()}% • Poussée ${ship.getThrustPercent()}%)`,
-      );
+      this.assembleVehicleAt(tx, ty);
       return;
     }
 
-    // 1b. Mekanism Teleporter -> Jump to linked Teleporter!
+    // 1b. Mekanism Teleporter
     if (id === this.mekanism.ids.MEK_TELEPORTER) {
       const others = this.mekanism.stats.teleporters.filter((tp) => tp.x !== tx || tp.y !== ty);
       if (others.length > 0) {
@@ -475,7 +670,7 @@ class MinecraftCreateGame {
       return;
     }
 
-    // 1c. Mekanism Cardboard Box -> Pack / Unpack any machine block intact!
+    // 1c. Mekanism Cardboard Box
     if (id === this.mekanism.ids.CARDBOARD_BOX && this.mekanism.packedBox) {
       this.world.setBlock(tx, ty, this.mekanism.packedBox.blockId, this.mekanism.packedBox.meta, true);
       this.showToast(`Déballé : ${getBlock(this.mekanism.packedBox.blockId).name}`);
@@ -491,7 +686,7 @@ class MinecraftCreateGame {
       return;
     }
 
-    // 1d. Mekanism Tier Installers -> Upgrade any Mekanism machine into a Parallel Factory!
+    // 1d. Mekanism Tier Installers
     const selId = this.inventory.getSelectedBlockId();
     if (def.mekanism?.role === 'machine') {
       const tierMap: Record<number, number> = {
@@ -509,19 +704,21 @@ class MinecraftCreateGame {
       }
     }
 
-    // 1e. ME/RS Terminals, Inscriber, Spatial IO Port & Mekanism machines -> Open Tech Terminal!
+    // 1e. ME/RS & Mekanism Interactive Blocks -> Open Atelier Machine Tab!
     if (
       def.storage?.role === 'terminal' ||
       def.storage?.role === 'inscriber' ||
       def.storage?.role === 'spatial' ||
       def.storage?.role === 'controller'
     ) {
-      this.openTechTerminal(def.storage.role === 'spatial' ? 'autocraft' : 'storage');
+      this.inspectedMachineTile = { x: tx, y: ty };
+      this.openAtelierMachine(def.storage.role === 'spatial' ? 'autocraft' : 'storage');
       this.sfx.wrench();
       return;
     }
     if (def.mekanism?.role === 'reactor' || def.mekanism?.role === 'miner' || def.mekanism?.role === 'multiblock') {
-      this.openTechTerminal('mekanism');
+      this.inspectedMachineTile = { x: tx, y: ty };
+      this.openAtelierMachine('mekanism');
       this.sfx.wrench();
       return;
     }
@@ -556,7 +753,7 @@ class MinecraftCreateGame {
       return;
     }
 
-    // 4. Instant Wrench Pickup for Create / Aeronautics / Mekanism / Storage blocks
+    // 4. Instant Wrench Pickup for mod blocks
     if (
       def.category === 'create' ||
       def.category === 'aeronautics' ||
@@ -569,6 +766,21 @@ class MinecraftCreateGame {
       this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
       this.showToast(`Démonté : ${def.name}`);
     }
+  }
+
+  private assembleVehicleAt(tx: number, ty: number): void {
+    const ship = ContraptionEntity.assembleFromWorld(this.world, tx, ty, this.nextContraptionId++);
+    if (!ship) {
+      this.showToast('Impossible d\'assembler le véhicule.', true);
+      return;
+    }
+    this.contraptions.push(ship);
+    this.mountContraption(ship);
+    this.sfx.launch();
+    const kind = ship.hasBorehead ? 'Tunnelier' : ship.hasOffroadWheels ? 'Rover' : 'Dirigeable';
+    this.showToast(
+      `${kind} assemblé ! (${ship.blocks.length} blocs • Portance ${ship.getLiftPercent()}% • Poussée ${ship.getThrustPercent()}%)`,
+    );
   }
 
   private applySuperGlue(tx: number, ty: number, paintOnly: boolean): void {
@@ -613,6 +825,13 @@ class MinecraftCreateGame {
     this.showToast(ship.hoverLock ? 'Stabilisateur d\'altitude ACTIVÉ' : 'Stabilisateur DÉSACTIVÉ');
   }
 
+  private toggleActiveShipDrills(): void {
+    const ship = this.contraptions.find((c) => c.id === this.player.pilotingId);
+    if (!ship) return;
+    ship.drillsEnabled = !ship.drillsEnabled;
+    this.showToast(ship.drillsEnabled ? 'Foreuses / Machines embarquées ACTIVÉES' : 'Foreuses embarquées EN PAUSE');
+  }
+
   private exitHelmToDeck(): void {
     const ship = this.contraptions.find((c) => c.id === this.player.pilotingId);
     if (ship) {
@@ -620,7 +839,7 @@ class MinecraftCreateGame {
     }
     this.player.pilotingId = null;
     this.controls.setPilotingUI(false);
-    this.showToast('Vous marchez librement sur le pont ! Cliquez sur le Poste de Pilotage pour reprendre les commandes.');
+    this.showToast('Vous marchez librement sur le pont ! Touchez le Poste de Pilotage pour reprendre les commandes.');
   }
 
   private disassembleActiveShip(): void {
@@ -635,20 +854,22 @@ class MinecraftCreateGame {
     this.controls.setPilotingUI(false);
     this.sfx.wrench();
     this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
-    this.showToast('Dirigeable réintégré proprement dans la grille du monde !');
+    this.showToast('Véhicule réintégré proprement dans la grille du monde !');
   }
 
   private updateMining(dt: number): void {
     const isHoldingMine =
-      (this.pointerActive && this.pointerButton === 0 && this.controls.toolMode === 'mine') ||
-      (this.contextHold && this.controls.toolMode === 'mine');
+      this.mineButtonHold ||
+      (this.pointerActive && this.pointerButton === 0 && this.pointerStartedOnTerrain && this.controls.toolMode === 'place');
 
     if (!isHoldingMine || this.inventory.isModalOpen() || this.player.pilotingId !== null) {
       this.miningTarget = null;
       return;
     }
 
-    const t = this.pointerActive ? this.screenToWorldTile(this.pointerScreenX, this.pointerScreenY) : this.getReachTargetTile();
+    const t = this.pointerActive && this.pointerStartedOnTerrain
+      ? this.screenToWorldTile(this.pointerScreenX, this.pointerScreenY)
+      : this.getReachTargetTile();
     this.hoverTile = t;
     const dist = Math.hypot(t.x + 0.5 - this.player.x, t.y + 0.5 - (this.player.y - 0.9));
     if (dist > this.getPlayerReach()) {
@@ -663,7 +884,6 @@ class MinecraftCreateGame {
           ? 5.0
           : 1.0;
 
-    // Background wall mining when layerMode === 'bg'
     if (this.controls.layerMode === 'bg') {
       const bgId = this.world.getBgId(t.x, t.y);
       if (bgId === ID.AIR || bgId === ID.BEDROCK) {
@@ -695,7 +915,6 @@ class MinecraftCreateGame {
       this.miningTarget = { x: t.x, y: t.y, progress: 0 };
     }
 
-    // Snappy mining speed (5x Atomic Disassembler / 8x Meka-Tool!)
     this.miningTarget.progress += (dt * miningSpeedMult) / Math.max(0.14, def.hardness * 0.45);
     if (Math.random() < dt * 12) {
       this.kinetics.emitParticle(
@@ -774,14 +993,17 @@ class MinecraftCreateGame {
 
       if (isPiloted) {
         const alt = Math.max(0, 96 - Math.round(ent.y));
-        const spd = Math.hypot(ent.vx, ent.vy);
+        const kind = ent.hasBorehead ? 'TUNNELIER 3×3' : ent.hasOffroadWheels ? 'ROVER OFFROAD' : 'DIRIGEABLE';
         this.controls.updateFlightTelemetry(
+          kind,
           alt,
-          spd,
+          -ent.vy,
+          ent.vx,
+          ent.getPitchDeg(),
           ent.totalMass,
           ent.getLiftPercent(),
-          ent.getThrustPercent(),
           ent.hoverLock,
+          ent.drillsEnabled,
         );
       }
     }
@@ -798,7 +1020,6 @@ class MinecraftCreateGame {
       this.inventory.countItem(this.mekanism.ids.ARMORED_JETPACK) > 0 ||
       hasMekaSuit;
 
-    // Chargepad underfoot instantly recharges Jetpack H2 & Backtank!
     const feetTile = this.world.getBlockId(Math.floor(this.player.x), Math.floor(this.player.y));
     if (feetTile === this.mekanism.ids.CHARGEPAD && this.mekanism.stats.feStored > 50) {
       this.mekanism.stats.gases.hydrogen = Math.min(12000, this.mekanism.stats.gases.hydrogen + dt * 240);
@@ -839,14 +1060,28 @@ class MinecraftCreateGame {
       dt,
     );
 
-    // 3. Mining & Placement
+    // 3. Mining & Continuous Placement (only when holding POSER or dragging in empty air)
     this.updateMining(dt);
     if (
-      (this.pointerActive && this.controls.toolMode === 'place') ||
-      (this.contextHold && this.controls.toolMode === 'place')
+      this.primaryActionHold &&
+      this.controls.toolMode === 'place' &&
+      !this.inventory.isModalOpen() &&
+      this.player.pilotingId === null
     ) {
-      const t = this.pointerActive ? this.screenToWorldTile(this.pointerScreenX, this.pointerScreenY) : this.getReachTargetTile();
+      const t = this.getReachTargetTile();
       this.performPlaceOrInteract(t.x, t.y);
+    } else if (
+      this.pointerActive &&
+      !this.pointerStartedOnTerrain &&
+      this.controls.toolMode === 'place' &&
+      !this.inventory.isModalOpen() &&
+      this.player.pilotingId === null
+    ) {
+      const t = this.screenToWorldTile(this.pointerScreenX, this.pointerScreenY);
+      const ex = this.world.getBlockId(t.x, t.y);
+      if (this.controls.layerMode === 'bg' || ex === ID.AIR || getBlock(ex).shape === 'fluid') {
+        this.performPlaceOrInteract(t.x, t.y);
+      }
     }
 
     // 4. Unified Industrial Chain: Create Kinetics + Belts -> Mekanism x2..x5 & ME/RS Interfaces!
@@ -862,7 +1097,6 @@ class MinecraftCreateGame {
       this.inventory.countItem(this.createExt.ids.BACKTANK) > 0,
       (wx, wy, itemBlockId, count) => {
         const targetId = this.world.getBlockId(wx, wy);
-        // Create Belt -> ME Interface / Import Bus / QIO Importer => Digital Storage!
         if (
           targetId === this.storage.ids.ME_INTERFACE ||
           targetId === this.storage.ids.IMPORT_BUS ||
@@ -872,7 +1106,6 @@ class MinecraftCreateGame {
           this.kinetics.emitParticle(wx + 0.5, wy + 0.3, '#62e0ff', 0, -1.5, 0.4, 3);
           return true;
         }
-        // Create Belt -> Mekanism Processing Machine / Factory => x2..x5 Ore Processing!
         const processed = this.mekanism.tryProcessCreateBeltItem(targetId, itemBlockId, count);
         if (processed) {
           if (this.storage.status.online) this.storage.deposit(processed.outId, processed.outCount);
@@ -911,7 +1144,11 @@ class MinecraftCreateGame {
     this.cameraX += (targetCamX - this.cameraX) * camLerp;
     this.cameraY += (targetCamY - this.cameraY) * camLerp;
 
-    // 7. Render World, Create Animations, Airships, Trains, Lasers & Player
+    // 7. Render World, Parallax Sky, Ghost Preview, Network Badges & Animated Player
+    const ghostTile = this.hoverTile ?? this.getReachTargetTile();
+    const canPlaceGhost = this.controls.toolMode === 'place' && this.canPlaceAt(ghostTile.x, ghostTile.y);
+    const miningActive = Boolean(this.miningTarget && this.miningTarget.progress > 0);
+
     this.renderer.render(
       this.ctx,
       this.viewportW,
@@ -927,11 +1164,20 @@ class MinecraftCreateGame {
         dayTime: this.dayTime,
         hoverTile: this.hoverTile,
         miningTarget: this.miningTarget,
+        miningActive,
+        canPlaceGhost,
         toolMode: this.controls.toolMode,
         gogglesOn: this.gogglesOn,
         layerMode: this.controls.layerMode,
         placeMeta: this.controls.placeMeta,
         selectedBlockId: this.inventory.getSelectedBlockId(),
+        networkHud: {
+          feStored: this.mekanism.stats.feStored,
+          feCapacity: this.mekanism.stats.feCapacity,
+          channelsUsed: this.storage.status.channelsUsed,
+          channelsMax: this.storage.status.channelsMax,
+          channelModeAE2: this.storage.status.channelModeAE2,
+        },
         onRenderModOverlays: (ctx, tilePx, w2x, w2y) => {
           this.createExt.renderOverlay(ctx, tilePx, w2x, w2y);
           this.mekanism.renderOverlay(ctx, tilePx, w2x, w2y);
@@ -962,10 +1208,11 @@ class MinecraftCreateGame {
     const biome = this.world.getBiomeAt(px);
 
     document.getElementById('stat-fps')!.textContent = `${this.currentFps} FPS`;
-    document.getElementById('stat-biome')!.textContent = `${biome.biomeName} · ${biome.variantName}`;
+    document.getElementById('stat-biome')!.textContent = biome.biomeName;
     document.getElementById('stat-coords')!.textContent = `X:${px} Y:${96 - py}`;
     const hour = Math.floor((this.dayTime * 24 + 6) % 24);
-    document.getElementById('stat-time')!.textContent = `${String(hour).padStart(2, '0')}h00`;
+    const isDay = hour >= 6 && hour < 20;
+    document.getElementById('stat-time')!.textContent = `${isDay ? '☀' : '☾'} ${String(hour).padStart(2, '0')}h00`;
 
     this.updateGogglesTooltip();
   }
@@ -1001,7 +1248,8 @@ class MinecraftCreateGame {
     }
 
     el.classList.remove('hidden');
-    document.getElementById('goggles-title')!.textContent = `${def.name} (#${def.id})`;
+    const uni = getPrimaryUniverse(def);
+    document.getElementById('goggles-title')!.textContent = `${def.name} · ${uni.shortLabel}`;
     const badge = document.getElementById('goggles-badge')!;
     const lines: string[] = [];
 
@@ -1010,18 +1258,8 @@ class MinecraftCreateGame {
       badge.classList.toggle('overstressed', kNode.overstressed);
       const dirTxt = kNode.effectiveRpm > 0 ? '↻ Horaire' : kNode.effectiveRpm < 0 ? '↺ Anti-horaire' : '■ Arrêt';
       lines.push(`<div>Rotation : <strong>${Math.round(kNode.effectiveRpm)} RPM</strong> (${dirTxt})</div>`);
-      if (kNode.suProvided > 0) {
-        lines.push(`<div>Capacité Générateur : <strong>+${kNode.suProvided} SU</strong></div>`);
-      }
-      if (kNode.suConsumed > 0) {
-        lines.push(`<div>Contrainte Machine : <strong>-${kNode.suConsumed} SU</strong></div>`);
-      }
-      lines.push(
-        `<div>Réseau #${kNode.networkId} : <strong>${kNode.networkUsed} / ${kNode.networkCapacity} SU</strong></div>`,
-      );
-      if (kNode.statusNote) {
-        lines.push(`<div>État : <strong>${kNode.statusNote}</strong></div>`);
-      }
+      lines.push(`<div>Réseau #${kNode.networkId} : <strong>${kNode.networkUsed} / ${kNode.networkCapacity} SU</strong></div>`);
+      if (kNode.statusNote) lines.push(`<div>État : <strong>${kNode.statusNote}</strong></div>`);
     } else if (def.mekanism) {
       const ms = this.mekanism.stats;
       badge.textContent = def.mekanism.tier ? def.mekanism.tier.toUpperCase() : 'FE/J';
@@ -1030,30 +1268,24 @@ class MinecraftCreateGame {
       if (def.mekanism.fePerTick) {
         lines.push(`<div>Flux : <strong>${def.mekanism.fePerTick > 0 ? '+' : ''}${def.mekanism.fePerTick} FE/t</strong></div>`);
       }
-      if (def.mekanism.factorySpeed) {
-        lines.push(`<div>Usine Parallèle : <strong>×${def.mekanism.factorySpeed}</strong></div>`);
-      }
       if (def.mekanism.role === 'reactor') {
         lines.push(`<div>Temp : <strong>${Math.round(ms.fissionTempK)} K</strong> · Rad : <strong>${ms.radiationMsv.toFixed(1)} mSv</strong></div>`);
       }
     } else if (def.storage) {
       const ss = this.storage.status;
-      badge.textContent = ss.channelsOverloaded ? 'CANAUX SATURÉS' : 'ME / RS';
+      badge.textContent = ss.channelsOverloaded ? 'SATURÉ' : 'ME / RS';
       badge.classList.toggle('overstressed', ss.channelsOverloaded);
       lines.push(`<div>Stockage : <strong>${ss.usedBytes.toLocaleString()} / ${ss.totalBytes.toLocaleString()} B</strong></div>`);
       lines.push(`<div>Canaux : <strong>${ss.channelsUsed} / ${ss.channelsMax}</strong> (${ss.channelModeAE2 ? 'AE2 ON' : 'RS Libre'})</div>`);
-      lines.push(`<div><strong>Clé à molette (🔧)</strong> : Ouvrir le Terminal ME/RS</div>`);
     } else {
-      badge.textContent = glued ? 'COLLÉ' : def.category.toUpperCase();
+      badge.textContent = glued ? 'COLLÉ' : uni.shortLabel;
       badge.classList.remove('overstressed');
       if (def.contraption?.isHelm || def.contraption?.isAssembler) {
-        lines.push(`<div><strong>Clé à molette (🔧)</strong> : Assembler & Piloter !</div>`);
+        lines.push(`<div><strong>Clé (🔧)</strong> : Assembler · <strong>Tap</strong> : Inspecter</div>`);
       }
       if (def.contraption?.lift) lines.push(`<div>Portance : <strong>+${def.contraption.lift}</strong></div>`);
       if (def.contraption?.thrust) lines.push(`<div>Poussée : <strong>+${def.contraption.thrust}</strong></div>`);
-      if (def.contraption?.isLevitite) lines.push(`<div><strong>Anti-Gravité Levitite active</strong></div>`);
-      if (def.contraption?.isBorehead) lines.push(`<div><strong>Tunnelier 3×3 actif en mouvement</strong></div>`);
-      lines.push(`<div>Masse : <strong>${def.mass}t</strong> ${glued ? '· Super Glue active' : ''}</div>`);
+      lines.push(`<div>Masse : <strong>${def.mass}t</strong> ${glued ? '· Super Glue' : ''}</div>`);
     }
 
     document.getElementById('goggles-body')!.innerHTML = lines.join('');
@@ -1064,21 +1296,34 @@ class MinecraftCreateGame {
     const btn = document.getElementById('btn-goggles')!;
     btn.classList.toggle('active', this.gogglesOn);
     btn.setAttribute('aria-pressed', String(this.gogglesOn));
-    this.showToast(this.gogglesOn ? 'Lunettes d\'ingénieur ACTIVÉES' : 'Lunettes d\'ingénieur DÉSACTIVÉES');
+    this.showToast(this.gogglesOn ? 'Overlay Réseaux & Lunettes ACTIVÉS (RPM / FE / AE2)' : 'Overlay Réseaux DÉSACTIVÉ');
   }
 
   private onModeChange(mode: ToolMode): void {
     const names: Record<ToolMode, string> = {
-      mine: 'Mode Minage (⛏)',
-      place: 'Mode Construction (▣)',
-      wrench: 'Clé à molette Create (🔧)',
-      glue: 'Super Glue — Cliquez/Glissez pour coller des blocs (🧪)',
+      place: 'Mode Construction (▣ POSER)',
+      wrench: 'Clé à molette Create (🔧) — Retouchez pour revenir à POSER',
+      glue: 'Super Glue (🧪) — Touchez ou glissez pour coller des blocs',
+      configurator: 'Configurateur (⚙) — Touchez une machine pour l\'inspecter',
     };
     this.showToast(names[mode]);
   }
 
   private onLayerToggle(layer: LayerMode): void {
     this.showToast(layer === 'fg' ? 'Calque : Blocs Avant' : 'Calque : Murs de Fond (Intérieurs)');
+  }
+
+  private flashSaveButton(): void {
+    const btn = document.getElementById('btn-save');
+    if (!btn) return;
+    btn.textContent = '✓';
+    btn.classList.add('save-ok');
+    if (this.saveFlashTimer !== null) window.clearTimeout(this.saveFlashTimer);
+    this.saveFlashTimer = window.setTimeout(() => {
+      btn.textContent = '💾';
+      btn.classList.remove('save-ok');
+      this.saveFlashTimer = null;
+    }, 1300);
   }
 
   private async saveNow(silent = false): Promise<void> {
@@ -1103,37 +1348,35 @@ class MinecraftCreateGame {
       },
     });
     if (!silent) {
+      this.flashSaveButton();
       this.showToast(`Monde sauvegardé (${backend === 'indexeddb' ? 'IndexedDB' : 'localStorage'})`);
     }
   }
 
-  private bindTopHudAndMenu(): void {
-    document.getElementById('btn-goggles')!.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggleGoggles();
-    });
+  private syncAe2ChannelButtons(): void {
+    const on = this.storage.status.channelModeAE2;
+    const menuBtn = document.getElementById('btn-menu-ae2-channels');
+    if (menuBtn) {
+      menuBtn.textContent = `Mode Canaux AE2 : ${on ? 'ON' : 'OFF'}`;
+      menuBtn.classList.toggle('active-toggle', on);
+    }
+  }
 
+  private bindTopHudAndMenu(): void {
     document.getElementById('btn-save')!.addEventListener('click', (e) => {
       e.stopPropagation();
       void this.saveNow(false);
     });
 
-    const spawnAirshipNearPlayer = () => {
-      const ax = Math.floor(this.player.x) + this.player.facing * 7;
-      const ay = Math.max(12, Math.floor(this.player.y) - 5);
-      this.world.buildDemoAirship(ax, ay);
-      this.controls.setToolMode('wrench');
-      this.showToast('Dirigeable prêt à proximité ! Touchez le Poste de Pilotage avec la Clé à molette (🔧) pour décoller !');
-    };
-
-    document.getElementById('btn-spawn-airship')!.addEventListener('click', (e) => {
+    document.getElementById('btn-goggles')!.addEventListener('click', (e) => {
       e.stopPropagation();
-      spawnAirshipNearPlayer();
+      this.toggleGoggles();
     });
 
-    document.getElementById('btn-terminal')!.addEventListener('click', (e) => {
+    document.getElementById('btn-zoom')!.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.openTechTerminal('storage');
+      const z = this.controls.cycleZoomPreset();
+      this.showToast(`Zoom caméra : ${z.toFixed(2)}×`);
     });
 
     const modalMenu = document.getElementById('modal-menu')!;
@@ -1141,13 +1384,27 @@ class MinecraftCreateGame {
       e.stopPropagation();
       const open = modalMenu.classList.contains('hidden');
       this.inventory.closeAllModals();
-      if (open) modalMenu.classList.remove('hidden');
+      if (open) {
+        this.syncAe2ChannelButtons();
+        modalMenu.classList.remove('hidden');
+      }
     });
     document.getElementById('btn-close-menu')!.addEventListener('click', () => modalMenu.classList.add('hidden'));
 
     document.getElementById('btn-menu-save')!.addEventListener('click', () => {
       void this.saveNow(false);
       modalMenu.classList.add('hidden');
+    });
+
+    document.getElementById('btn-menu-ae2-channels')!.addEventListener('click', () => {
+      const enabled = this.storage.toggleChannelMode();
+      this.syncAe2ChannelButtons();
+      this.showToast(enabled ? 'Mode Canaux AE2 ACTIVÉ (8 ch / 32 ch Dense)' : 'Mode Canaux AE2 DÉSACTIVÉ (RS Libre)');
+    });
+
+    document.getElementById('btn-menu-open-ponder')!.addEventListener('click', () => {
+      modalMenu.classList.add('hidden');
+      this.inventory.openAtelierTab('ponder');
     });
 
     document.getElementById('btn-menu-new-world')!.addEventListener('click', async () => {
@@ -1162,6 +1419,7 @@ class MinecraftCreateGame {
       this.controls.setPilotingUI(false);
       this.inventory.giveStarterEngineerKit();
       this.setupFreshStarterWorld();
+      this.syncAe2ChannelButtons();
       modalMenu.classList.add('hidden');
       this.showToast(`Nouveau monde généré (seed: ${seedInput})`);
     });
@@ -1178,8 +1436,12 @@ class MinecraftCreateGame {
     });
 
     document.getElementById('btn-menu-demo-airship')!.addEventListener('click', () => {
-      spawnAirshipNearPlayer();
+      const ax = Math.floor(this.player.x) + this.player.facing * 7;
+      const ay = Math.max(12, Math.floor(this.player.y) - 5);
+      this.world.buildDemoAirship(ax, ay);
+      this.controls.setToolMode('wrench');
       modalMenu.classList.add('hidden');
+      this.showToast('Dirigeable prêt ! Touchez le Poste de Pilotage avec la Clé (🔧) pour décoller !');
     });
 
     document.getElementById('btn-menu-demo-rover')!.addEventListener('click', () => {
@@ -1188,7 +1450,7 @@ class MinecraftCreateGame {
       buildDemoTunnelRover(this.world, rx, ry);
       this.controls.setToolMode('wrench');
       modalMenu.classList.add('hidden');
-      this.showToast('Rover Tunnelier (Aeronautics) prêt ! Clé à molette sur l\'Assembleur Physique pour conduire & forer !');
+      this.showToast('Rover Tunnelier prêt ! Clé à molette (🔧) sur l\'Assembleur Physique pour conduire & forer !');
     });
 
     document.getElementById('btn-menu-demo-mek')!.addEventListener('click', () => {
@@ -1225,28 +1487,22 @@ class MinecraftCreateGame {
     }
   }
 
-  private bindTechTerminalModal(): void {
-    const modal = document.getElementById('modal-tech');
-    if (!modal) return;
-
-    document.getElementById('btn-close-tech')?.addEventListener('click', () => modal.classList.add('hidden'));
-
-    document.querySelectorAll<HTMLElement>('#tech-tabs .tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tab = btn.dataset.techTab || 'storage';
-        document.querySelectorAll('#tech-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('#modal-tech .tab-pane').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById(`tech-tab-${tab}`)?.classList.add('active');
-        this.renderTechModal();
+  // ============================================================================
+  // Unified Atelier -> Machine Active Tab (Context Inspector + ME/RS + Mekanism)
+  // ============================================================================
+  private bindAtelierMachineTab(): void {
+    document.querySelectorAll<HTMLElement>('#machine-subtabs .filter-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const sub = (chip.dataset.mtab as MachineSubTab) || 'context';
+        this.switchMachineSubTab(sub);
       });
     });
 
-    document.getElementById('me-search')?.addEventListener('input', () => this.renderTechModal());
+    document.getElementById('me-search')?.addEventListener('input', () => this.renderMachineTab());
 
     document.getElementById('btn-me-deposit-all')?.addEventListener('click', () => {
       let moved = 0;
-      for (let i = 9; i < this.inventory.slots.length; i++) {
+      for (let i = 8; i < this.inventory.slots.length; i++) {
         const s = this.inventory.slots[i];
         if (s.blockId > 0 && s.count > 0) {
           this.storage.deposit(s.blockId, s.count);
@@ -1256,51 +1512,189 @@ class MinecraftCreateGame {
         }
       }
       this.inventory.renderHotbar();
-      this.renderTechModal();
+      this.renderMachineTab();
       this.showToast(moved > 0 ? `Déposé ${moved} items du sac dans le réseau ME/RS !` : 'Sac (hors hotbar) déjà vide.');
-    });
-
-    document.getElementById('btn-me-toggle-channels')?.addEventListener('click', () => {
-      const enabled = this.storage.toggleChannelMode();
-      this.renderTechModal();
-      this.showToast(enabled ? 'Mode Canaux AE2 ACTIVÉ (8 ch / 32 ch Dense)' : 'Mode Canaux AE2 DÉSACTIVÉ (RS Libre)');
     });
 
     document.getElementById('btn-spatial-capture')?.addEventListener('click', () => {
       const res = this.storage.captureSpatialRoom(this.world, Math.floor(this.player.x), Math.floor(this.player.y) - 2);
-      if (res.ok) {
-        this.showToast(`Cellule Spatiale AE2 : ${res.count} blocs capturés !`);
-      } else {
-        this.showToast('Aucun bloc à capturer dans cette zone.', true);
-      }
-      this.renderTechModal();
+      if (res.ok) this.showToast(`Cellule Spatiale AE2 : ${res.count} blocs capturés !`);
+      else this.showToast('Aucun bloc à capturer dans cette zone.', true);
+      this.renderMachineTab();
     });
 
     document.getElementById('btn-spatial-deploy')?.addEventListener('click', () => {
       const res = this.storage.deploySpatialRoom(this.world, Math.floor(this.player.x), Math.floor(this.player.y) - 2);
-      if (res.ok) {
-        this.showToast(`Salle Spatiale redéployée (${res.count} blocs) !`);
-      } else {
-        this.showToast('Cellule Spatiale vide — capturez d\'abord une salle !', true);
-      }
-      this.renderTechModal();
+      if (res.ok) this.showToast(`Salle Spatiale redéployée (${res.count} blocs) !`);
+      else this.showToast('Cellule Spatiale vide — capturez d\'abord une salle !', true);
+      this.renderMachineTab();
     });
   }
 
-  private openTechTerminal(tab: 'storage' | 'autocraft' | 'mekanism'): void {
-    const modal = document.getElementById('modal-tech');
-    if (!modal) return;
-    this.inventory.closeAllModals();
-    modal.classList.remove('hidden');
-    document.querySelectorAll('#tech-tabs .tab-btn').forEach((b) => {
-      b.classList.toggle('active', (b as HTMLElement).dataset.techTab === tab);
+  private switchMachineSubTab(sub: MachineSubTab): void {
+    this.activeMachineSubTab = sub;
+    document.querySelectorAll<HTMLElement>('#machine-subtabs .filter-chip').forEach((c) => {
+      c.classList.toggle('active', c.dataset.mtab === sub);
     });
-    document.querySelectorAll('#modal-tech .tab-pane').forEach((p) => p.classList.remove('active'));
-    document.getElementById(`tech-tab-${tab}`)?.classList.add('active');
-    this.renderTechModal();
+    document.querySelectorAll<HTMLElement>('#tab-machine .machine-subpane').forEach((p) => {
+      p.classList.toggle('active', p.id === `mtab-${sub}`);
+    });
+    this.renderMachineTab();
   }
 
-  private renderTechModal(): void {
+  private renderMachineTab(): void {
+    if (this.activeMachineSubTab === 'context') {
+      this.renderActiveMachineContext();
+    } else if (this.activeMachineSubTab === 'storage') {
+      this.renderMeStorageSubPane();
+    } else if (this.activeMachineSubTab === 'autocraft') {
+      this.renderAutocraftSpatialSubPane();
+    } else if (this.activeMachineSubTab === 'mekanism') {
+      this.renderMekanismSubPane();
+    }
+  }
+
+  private renderActiveMachineContext(): void {
+    const panel = document.getElementById('active-machine-panel');
+    if (!panel) return;
+    panel.innerHTML = '';
+
+    const tile = this.inspectedMachineTile ?? this.hoverTile ?? this.getReachTargetTile();
+    const bId = this.world.getBlockId(tile.x, tile.y);
+    if (bId === ID.AIR) {
+      panel.innerHTML = `
+        <div class="tech-card">
+          <h3>Aucune machine sélectionnée</h3>
+          <p class="tech-dim">Touchez une machine posée dans le monde (Presse Create, Mélangeur, Assembleur Aeronautics, Usine/Réacteur Mekanism, Controller AE2/RS) ou utilisez les onglets ci-dessus (Grid ME/RS, Autocraft & Spatial, Mekanism FE/Nucléaire).</p>
+        </div>
+      `;
+      return;
+    }
+
+    const def = getBlock(bId);
+    const uni = getPrimaryUniverse(def);
+    const kNode = this.kinetics.getNode(tile.x, tile.y);
+
+    // Hero Header with Block Icon
+    const hero = document.createElement('div');
+    hero.className = 'machine-hero';
+    const cv = document.createElement('canvas');
+    cv.width = 32;
+    cv.height = 32;
+    drawBlockIconToCanvas(cv, bId, this.world.getMeta(tile.x, tile.y));
+    hero.appendChild(cv);
+
+    const hMeta = document.createElement('div');
+    hMeta.className = 'machine-hero-meta';
+    hMeta.innerHTML = `<h3>${def.name}</h3><p>${uni.label} · Position (${tile.x}, ${96 - tile.y}) · ID #${def.id}</p>`;
+    hero.appendChild(hMeta);
+    panel.appendChild(hero);
+
+    // Live Telemetry Stats Grid
+    const stats = document.createElement('div');
+    stats.className = 'machine-stat-grid';
+
+    if (kNode) {
+      stats.innerHTML = `
+        <div class="machine-stat-box"><div class="lbl">Vitesse</div><div class="val">${Math.round(kNode.effectiveRpm)} RPM</div></div>
+        <div class="machine-stat-box"><div class="lbl">Réseau #${kNode.networkId}</div><div class="val">${kNode.networkUsed} / ${kNode.networkCapacity} SU</div></div>
+        <div class="machine-stat-box"><div class="lbl">Statut</div><div class="val" style="color:${kNode.overstressed ? '#ff8f87' : '#54d17a'}">${kNode.overstressed ? 'SURCHARGE' : 'ACTIF'}</div></div>
+      `;
+    } else if (def.mekanism) {
+      const ms = this.mekanism.stats;
+      stats.innerHTML = `
+        <div class="machine-stat-box"><div class="lbl">Énergie Réseau</div><div class="val">${Math.round(ms.feStored).toLocaleString()} FE</div></div>
+        <div class="machine-stat-box"><div class="lbl">Tier / Rôle</div><div class="val">${(def.mekanism.tier || def.mekanism.role).toUpperCase()}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Flux</div><div class="val">${def.mekanism.fePerTick ? `${def.mekanism.fePerTick} FE/t` : 'Sync'}</div></div>
+      `;
+    } else if (def.storage) {
+      const ss = this.storage.status;
+      stats.innerHTML = `
+        <div class="machine-stat-box"><div class="lbl">Stockage ME/RS</div><div class="val">${ss.usedBytes}/${ss.totalBytes} B</div></div>
+        <div class="machine-stat-box"><div class="lbl">Canaux</div><div class="val">${ss.channelsUsed}/${ss.channelsMax}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Autocraft CPUs</div><div class="val">${ss.craftingCpus} CPU</div></div>
+      `;
+    } else if (def.contraption) {
+      stats.innerHTML = `
+        <div class="machine-stat-box"><div class="lbl">Masse Bloc</div><div class="val">${def.mass} t</div></div>
+        <div class="machine-stat-box"><div class="lbl">Portance</div><div class="val">+${def.contraption.lift ?? 0}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Poussée</div><div class="val">+${def.contraption.thrust ?? 0}</div></div>
+      `;
+    } else {
+      stats.innerHTML = `
+        <div class="machine-stat-box"><div class="lbl">Dureté</div><div class="val">${def.hardness}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Luminosité</div><div class="val">${def.light}</div></div>
+        <div class="machine-stat-box"><div class="lbl">Super Glue</div><div class="val">${this.world.getGlue(tile.x, tile.y) ? 'COLLÉ' : 'Non'}</div></div>
+      `;
+    }
+    panel.appendChild(stats);
+
+    // Contextual Interactive Actions
+    const actBar = document.createElement('div');
+    actBar.className = 'menu-btn-group';
+
+    if (def.contraption?.isHelm || def.contraption?.isAssembler) {
+      const btnAssemble = document.createElement('button');
+      btnAssemble.className = 'btn-brass';
+      btnAssemble.textContent = '✈ Assembler & Piloter';
+      btnAssemble.addEventListener('click', () => {
+        this.inventory.closeAllModals();
+        this.assembleVehicleAt(tile.x, tile.y);
+      });
+      actBar.appendChild(btnAssemble);
+    }
+
+    if (def.kinetic?.toggleable) {
+      const btnTog = document.createElement('button');
+      btnTog.className = 'btn-brass';
+      btnTog.textContent = 'Basculer ON / OFF';
+      btnTog.addEventListener('click', () => {
+        const m = this.world.getMeta(tile.x, tile.y);
+        this.world.setMeta(tile.x, tile.y, m ^ 4);
+        this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
+        this.renderActiveMachineContext();
+      });
+      actBar.appendChild(btnTog);
+    }
+
+    if (def.mekanism) {
+      const btnMek = document.createElement('button');
+      btnMek.className = 'btn-brass';
+      btnMek.textContent = 'Ouvrir Mekanism FE/Nucléaire';
+      btnMek.addEventListener('click', () => this.switchMachineSubTab('mekanism'));
+      actBar.appendChild(btnMek);
+    }
+
+    if (def.storage) {
+      const btnGrid = document.createElement('button');
+      btnGrid.className = 'btn-brass';
+      btnGrid.textContent = 'Ouvrir Grid ME/RS';
+      btnGrid.addEventListener('click', () => this.switchMachineSubTab('storage'));
+      actBar.appendChild(btnGrid);
+    }
+
+    const btnRot = document.createElement('button');
+    btnRot.className = 'btn-iron';
+    btnRot.textContent = '↻ Pivoter +90°';
+    btnRot.addEventListener('click', () => {
+      const m = this.world.getMeta(tile.x, tile.y);
+      this.world.setMeta(tile.x, tile.y, (m & ~3) | ((m + 1) & 3));
+      this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
+      this.sfx.wrench();
+      this.renderActiveMachineContext();
+    });
+    actBar.appendChild(btnRot);
+
+    const btnCraft = document.createElement('button');
+    btnCraft.className = 'btn-iron';
+    btnCraft.textContent = '🔨 Voir Recettes';
+    btnCraft.addEventListener('click', () => this.inventory.openAtelierTab('craft'));
+    actBar.appendChild(btnCraft);
+
+    panel.appendChild(actBar);
+  }
+
+  private renderMeStorageSubPane(): void {
     const ss = this.storage.status;
     const statusBar = document.getElementById('me-status-bar');
     if (statusBar) {
@@ -1308,50 +1702,49 @@ class MinecraftCreateGame {
         `<span class="tech-pill">Octets: ${ss.usedBytes.toLocaleString()} / ${ss.totalBytes.toLocaleString()} B</span>`,
         `<span class="tech-pill${ss.channelsOverloaded ? ' warn' : ''}">Canaux: ${ss.channelsUsed}/${ss.channelsMax} (${ss.channelModeAE2 ? 'AE2' : 'RS'})</span>`,
         `<span class="tech-pill">${ss.quantumLinked ? 'Pont Quantique ∞' : 'Sans-Fil Actif'}</span>`,
-        `<span class="tech-pill">CPUs: ${ss.craftingCpus} · Co-Proc: ${ss.coprocessors}</span>`,
+        `<span class="tech-pill">CPUs: ${ss.craftingCpus}</span>`,
       ].join('');
     }
-    const chBtn = document.getElementById('btn-me-toggle-channels');
-    if (chBtn) chBtn.textContent = `Canaux AE2 : ${ss.channelModeAE2 ? 'ON' : 'OFF'}`;
 
-    // Render ME/RS Storage Grid
     const gridEl = document.getElementById('me-storage-grid');
     const searchEl = document.getElementById('me-search') as HTMLInputElement | null;
-    if (gridEl) {
-      gridEl.innerHTML = '';
-      const q = (searchEl?.value || '').trim().toLowerCase();
-      const entries = Array.from(this.storage.items.entries()).sort((a, b) => b[1] - a[1]);
-      for (const [bId, cnt] of entries) {
-        const def = getBlock(bId);
-        if (q && !def.name.toLowerCase().includes(q) && !def.key.toLowerCase().includes(q)) continue;
-        const cell = document.createElement('button');
-        cell.className = 'catalog-item';
-        cell.title = `${def.name} ×${cnt} — Cliquer pour retirer ×16`;
-        const cv = document.createElement('canvas');
-        cv.width = 32;
-        cv.height = 32;
-        drawBlockIconToCanvas(cv, bId, 0);
-        cell.appendChild(cv);
-        const cTag = document.createElement('span');
-        cTag.className = 'catalog-id';
-        cTag.textContent = `×${cnt}`;
-        cell.appendChild(cTag);
-        const nm = document.createElement('span');
-        nm.textContent = def.name;
-        cell.appendChild(nm);
-        cell.addEventListener('click', () => {
-          const taken = this.storage.withdraw(bId, Math.min(16, cnt));
-          if (taken > 0) {
-            this.inventory.addItem(bId, taken);
-            this.showToast(`Retiré : ${def.name} ×${taken}`);
-            this.renderTechModal();
-          }
-        });
-        gridEl.appendChild(cell);
-      }
-    }
+    if (!gridEl) return;
+    gridEl.innerHTML = '';
+    const q = (searchEl?.value || '').trim().toLowerCase();
+    const entries = Array.from(this.storage.items.entries()).sort((a, b) => b[1] - a[1]);
 
-    // Spatial status + Autocraft queue + Crafting Grid recipes
+    for (const [bId, cnt] of entries) {
+      const def = getBlock(bId);
+      if (q && !def.name.toLowerCase().includes(q) && !def.key.toLowerCase().includes(q)) continue;
+      const cell = document.createElement('button');
+      cell.className = 'inv-cell';
+      cell.title = `${def.name} ×${cnt} — Touchez pour retirer ×16`;
+      const cv = document.createElement('canvas');
+      cv.width = 32;
+      cv.height = 32;
+      drawBlockIconToCanvas(cv, bId, 0);
+      cell.appendChild(cv);
+      const nm = document.createElement('span');
+      nm.className = 'inv-cell-name';
+      nm.textContent = def.name;
+      cell.appendChild(nm);
+      const cTag = document.createElement('span');
+      cTag.className = 'slot-count';
+      cTag.textContent = String(cnt);
+      cell.appendChild(cTag);
+      cell.addEventListener('click', () => {
+        const taken = this.storage.withdraw(bId, Math.min(16, cnt));
+        if (taken > 0) {
+          this.inventory.addItem(bId, taken);
+          this.showToast(`Retiré : ${def.name} ×${taken}`);
+          this.renderMeStorageSubPane();
+        }
+      });
+      gridEl.appendChild(cell);
+    }
+  }
+
+  private renderAutocraftSpatialSubPane(): void {
     const spEl = document.getElementById('spatial-status');
     if (spEl) {
       spEl.textContent = this.storage.spatialSnapshot
@@ -1366,69 +1759,75 @@ class MinecraftCreateGame {
           : this.storage.craftQueue.map((j) => `${getBlock(j.outputBlockId).name} (reste ${j.remaining})`).join(' · ');
     }
     const autoList = document.getElementById('me-autocraft-list');
-    if (autoList) {
-      autoList.innerHTML = '';
-      for (const r of CREATE_RECIPES.slice(0, 36)) {
-        const can = r.inputs.every((inp) => this.storage.count(inp.blockId) >= inp.count);
-        const outDef = getBlock(r.output.blockId);
-        const card = document.createElement('div');
-        card.className = `craft-card${can ? ' craftable' : ''}`;
-        const left = document.createElement('div');
-        left.className = 'craft-left';
-        const cv = document.createElement('canvas');
-        cv.width = 32;
-        cv.height = 32;
-        drawBlockIconToCanvas(cv, r.output.blockId, 0);
-        left.appendChild(cv);
-        const meta = document.createElement('div');
-        meta.className = 'craft-meta';
-        meta.innerHTML = `<div class="craft-title">${outDef.name} ×${r.output.count}</div><div class="craft-station">${r.stationLabel}</div><div class="craft-reqs">${r.inputs.map((i) => `${getBlock(i.blockId).name} ×${i.count}`).join(' + ')}</div>`;
-        left.appendChild(meta);
-        const btn = document.createElement('button');
-        btn.className = 'btn-brass-sm';
-        btn.textContent = 'Autocraft';
-        btn.disabled = !can;
-        btn.addEventListener('click', () => {
-          const res = this.storage.queueAutocraft(r, 1);
-          if (res.ok) this.showToast(`Autocraft CPU lancé : ${outDef.name} ×${r.output.count}`);
-          else this.showToast(res.reason || 'Impossible', true);
-          this.renderTechModal();
-        });
-        card.appendChild(left);
-        card.appendChild(btn);
-        autoList.appendChild(card);
-      }
-    }
+    if (!autoList) return;
+    autoList.innerHTML = '';
 
-    // Mekanism FE/J, Gases & Nuclear Dashboard
-    const mekEl = document.getElementById('mek-dashboard');
-    if (mekEl) {
-      const ms = this.mekanism.stats;
-      const fePct = Math.min(100, Math.round((ms.feStored / Math.max(1, ms.feCapacity)) * 100));
-      const tempPct = Math.min(100, Math.round(((ms.fissionTempK - 300) / 900) * 100));
-      mekEl.innerHTML = `
-        <div class="tech-card">
-          <h3>Énergie FE / Joules</h3>
-          <div class="tech-dim">${Math.round(ms.feStored).toLocaleString()} / ${ms.feCapacity.toLocaleString()} FE (${fePct}%)</div>
-          <div class="mek-bar-track"><div class="mek-bar-fill" style="width:${fePct}%"></div></div>
-          <div class="tech-dim">Prod: +${ms.feGeneratedPerSec.toLocaleString()} FE/s · Conso: -${ms.feConsumedPerSec.toLocaleString()} FE/s</div>
-          <div class="tech-dim">Digital Miners actifs: ${ms.digitalMinersActive} · Lasers: ${ms.lasers.length}</div>
-        </div>
-        <div class="tech-card">
-          <h3>Réacteurs Nucléaires & SPS</h3>
-          <div class="tech-dim">Fission: ${ms.fissionOnline ? 'ACTIF' : 'VEILLE'} · Fusion D+T: ${ms.fusionOnline ? 'ACTIF' : 'VEILLE'} · SPS: ${ms.spsOnline ? 'ACTIF' : 'VEILLE'}</div>
-          <div class="tech-dim">Température Fission: ${Math.round(ms.fissionTempK)} K · Radiation: ${ms.radiationMsv.toFixed(2)} mSv</div>
-          <div class="mek-bar-track"><div class="mek-bar-fill hot" style="width:${tempPct}%"></div></div>
-        </div>
-        <div class="tech-card">
-          <h3>Réservoirs de Gaz Chimiques</h3>
-          <div class="tech-dim">H₂ (Jetpack): ${Math.round(ms.gases.hydrogen)} mB · O₂: ${Math.round(ms.gases.oxygen)} mB</div>
-          <div class="tech-dim">Deutérium: ${Math.round(ms.gases.deuterium)} mB · Tritium: ${Math.round(ms.gases.tritium)} mB</div>
-          <div class="tech-dim">Fissile: ${Math.round(ms.gases.fissileFuel)} mB · Déchets: ${Math.round(ms.gases.nuclearWaste)} mB</div>
-          <div class="tech-dim">Polonium: ${Math.round(ms.gases.polonium)} mB · Antimatière: ${ms.gases.antimatter.toFixed(1)} mB</div>
-        </div>
-      `;
+    for (const r of CREATE_RECIPES.slice(0, 40)) {
+      const can = r.inputs.every((inp) => this.storage.count(inp.blockId) >= inp.count);
+      const outDef = getBlock(r.output.blockId);
+      const card = document.createElement('div');
+      card.className = `craft-card${can ? ' craftable' : ''}`;
+      const left = document.createElement('div');
+      left.className = 'craft-left';
+      const cv = document.createElement('canvas');
+      cv.width = 32;
+      cv.height = 32;
+      drawBlockIconToCanvas(cv, r.output.blockId, 0);
+      left.appendChild(cv);
+      const meta = document.createElement('div');
+      meta.className = 'craft-meta';
+      const reqsHtml = r.inputs
+        .map((i) => {
+          const own = this.storage.count(i.blockId);
+          return `<span class="ing-pill ${own >= i.count ? 'ing-ok' : 'ing-miss'}">${getBlock(i.blockId).name} ${own}/${i.count}</span>`;
+        })
+        .join('');
+      meta.innerHTML = `<div class="craft-title">${outDef.name} ×${r.output.count}</div><div class="craft-station">${r.stationLabel}</div><div class="craft-reqs">${reqsHtml}</div>`;
+      left.appendChild(meta);
+      const btn = document.createElement('button');
+      btn.className = 'btn-brass-sm';
+      btn.textContent = 'Autocraft';
+      btn.disabled = !can;
+      btn.addEventListener('click', () => {
+        const res = this.storage.queueAutocraft(r, 1);
+        if (res.ok) this.showToast(`Autocraft CPU lancé : ${outDef.name} ×${r.output.count}`);
+        else this.showToast(res.reason || 'Impossible', true);
+        this.renderAutocraftSpatialSubPane();
+      });
+      card.appendChild(left);
+      card.appendChild(btn);
+      autoList.appendChild(card);
     }
+  }
+
+  private renderMekanismSubPane(): void {
+    const mekEl = document.getElementById('mek-dashboard');
+    if (!mekEl) return;
+    const ms = this.mekanism.stats;
+    const fePct = Math.min(100, Math.round((ms.feStored / Math.max(1, ms.feCapacity)) * 100));
+    const tempPct = Math.min(100, Math.round(((ms.fissionTempK - 300) / 900) * 100));
+    mekEl.innerHTML = `
+      <div class="tech-card">
+        <h3>Énergie FE / Joules</h3>
+        <div class="tech-dim">${Math.round(ms.feStored).toLocaleString()} / ${ms.feCapacity.toLocaleString()} FE (${fePct}%)</div>
+        <div class="mek-bar-track"><div class="mek-bar-fill" style="width:${fePct}%"></div></div>
+        <div class="tech-dim">Prod: +${ms.feGeneratedPerSec.toLocaleString()} FE/s · Conso: -${ms.feConsumedPerSec.toLocaleString()} FE/s</div>
+        <div class="tech-dim">Digital Miners actifs: ${ms.digitalMinersActive} · Lasers: ${ms.lasers.length}</div>
+      </div>
+      <div class="tech-card">
+        <h3>Réacteurs Nucléaires & SPS</h3>
+        <div class="tech-dim">Fission: ${ms.fissionOnline ? 'ACTIF' : 'VEILLE'} · Fusion D+T: ${ms.fusionOnline ? 'ACTIF' : 'VEILLE'} · SPS: ${ms.spsOnline ? 'ACTIF' : 'VEILLE'}</div>
+        <div class="tech-dim">Température Fission: ${Math.round(ms.fissionTempK)} K · Radiation: ${ms.radiationMsv.toFixed(2)} mSv</div>
+        <div class="mek-bar-track"><div class="mek-bar-fill hot" style="width:${tempPct}%"></div></div>
+      </div>
+      <div class="tech-card">
+        <h3>Réservoirs de Gaz Chimiques</h3>
+        <div class="tech-dim">H₂ (Jetpack): ${Math.round(ms.gases.hydrogen)} mB · O₂: ${Math.round(ms.gases.oxygen)} mB</div>
+        <div class="tech-dim">Deutérium: ${Math.round(ms.gases.deuterium)} mB · Tritium: ${Math.round(ms.gases.tritium)} mB</div>
+        <div class="tech-dim">Fissile: ${Math.round(ms.gases.fissileFuel)} mB · Déchets: ${Math.round(ms.gases.nuclearWaste)} mB</div>
+        <div class="tech-dim">Polonium: ${Math.round(ms.gases.polonium)} mB · Antimatière: ${ms.gases.antimatter.toFixed(1)} mB</div>
+      </div>
+    `;
   }
 
   private teleportToBiome(bId: BiomeId): void {
@@ -1458,14 +1857,14 @@ class MinecraftCreateGame {
       div.style.opacity = '0';
       div.style.transition = 'opacity 0.25s ease';
       setTimeout(() => div.remove(), 260);
-    }, 3200);
+    }, 3000);
   }
 }
 
 // Launch engine safely even if DOMContentLoaded already fired (ES modules on iOS Safari)
 function startEngine(): void {
   try {
-    window.__SET_BOOT_PROGRESS__?.(18, 'Chargement des modules Create…');
+    window.__SET_BOOT_PROGRESS__?.(18, 'Chargement des 6 Univers & modules…');
     new MinecraftCreateGame();
   } catch (err) {
     window.__SHOW_MOBILE_ERROR__?.(
