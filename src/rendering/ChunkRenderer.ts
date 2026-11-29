@@ -35,6 +35,12 @@ export interface RenderContextState {
   layerMode: 'fg' | 'bg';
   placeMeta: number;
   selectedBlockId: number;
+  onRenderModOverlays?: (
+    ctx: CanvasRenderingContext2D,
+    tilePx: number,
+    worldToScreenX: (wx: number) => number,
+    worldToScreenY: (wy: number) => number,
+  ) => void;
 }
 
 const CHUNK_PX = CHUNK_SIZE * TILE_SIZE; // 256px per chunk cache
@@ -248,10 +254,13 @@ export class ChunkRenderer {
       }
     }
 
-    // 5. Active Flying Contraptions (Airships!)
+    // 5. Active Flying Contraptions (Airships / Rovers / Tunneliers!)
     for (const ent of contraptions) {
       this.drawContraption(ctx, atlas, ent, tilePx, worldToScreenX, worldToScreenY);
     }
+
+    // 5b. Mod Overlays (Create+ Chain Conveyors/Trains, Mekanism Lasers)
+    state.onRenderModOverlays?.(ctx, tilePx, worldToScreenX, worldToScreenY);
 
     // 6. Player Character
     this.drawPlayer(ctx, player, tilePx, worldToScreenX, worldToScreenY, state.gogglesOn, state.toolMode);
@@ -506,7 +515,14 @@ export class ChunkRenderer {
       const asx = (def.id % ATLAS_COLS) * TILE_SIZE;
       const asy = Math.floor(def.id / ATLAS_COLS) * TILE_SIZE;
 
-      if (cb.blockId === ID.KINETIC_PROPELLER || def.pattern === 'cog' || def.pattern === 'large_cog') {
+      if (
+        cb.blockId === ID.KINETIC_PROPELLER ||
+        def.pattern === 'propeller' ||
+        def.pattern === 'wheel' ||
+        def.pattern === 'borehead' ||
+        def.pattern === 'cog' ||
+        def.pattern === 'large_cog'
+      ) {
         ctx.save();
         ctx.translate(sx + tilePx * 0.5, sy + tilePx * 0.5);
         ctx.rotate(ent.rotorAngle);
@@ -526,18 +542,19 @@ export class ChunkRenderer {
       }
     }
 
-    // Brass hull badge over helm
+    // Dynamic vehicle badge over helm / physics assembler
     const hx = worldToScreenX(ent.x + 0.5);
     const hy = worldToScreenY(ent.y - 0.35);
+    const label = ent.hasBorehead ? 'TUNNELIER' : ent.hasOffroadWheels ? 'ROVER' : ent.hasLevitite ? 'LEVITITE' : 'DIRIGEABLE';
     ctx.fillStyle = 'rgba(18, 22, 28, 0.78)';
-    ctx.fillRect(hx - 28, hy - 11, 56, 14);
-    ctx.strokeStyle = '#d9a441';
+    ctx.fillRect(hx - 30, hy - 11, 60, 14);
+    ctx.strokeStyle = ent.hasLevitite ? '#b875ff' : '#d9a441';
     ctx.lineWidth = 1;
-    ctx.strokeRect(hx - 28, hy - 11, 56, 14);
+    ctx.strokeRect(hx - 30, hy - 11, 60, 14);
     ctx.fillStyle = '#ffe4a3';
     ctx.font = '700 9px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('DIRIGEABLE', hx, hy - 1);
+    ctx.fillText(label, hx, hy - 1);
     ctx.textAlign = 'left';
   }
 

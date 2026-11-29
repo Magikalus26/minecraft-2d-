@@ -2,7 +2,14 @@
 // BlockRegistry.ts — Exact 400-Block Registry, Geometry & Procedural Atlas
 // ============================================================================
 
-export type BlockCategory = 'natural' | 'architectural' | 'create' | 'functional';
+export type BlockCategory =
+  | 'natural'
+  | 'architectural'
+  | 'create'
+  | 'functional'
+  | 'aeronautics'
+  | 'mekanism'
+  | 'storage';
 
 export type BlockShape =
   | 'empty'
@@ -70,7 +77,24 @@ export type TexturePattern =
   | 'ingot'
   | 'sheet'
   | 'crushed'
-  | 'mechanism';
+  | 'mechanism'
+  // Extension patterns for Create+, Aeronautics, Mekanism & AE2/RS
+  | 'crystal_cluster'
+  | 'meteorite'
+  | 'aerofoil'
+  | 'wheel'
+  | 'borehead'
+  | 'energy_cube'
+  | 'reactor'
+  | 'cable'
+  | 'laser'
+  | 'me_drive'
+  | 'me_terminal'
+  | 'inscriber'
+  | 'spatial'
+  | 'package'
+  | 'rail'
+  | 'gear_item';
 
 export interface KineticSpec {
   role: 'generator' | 'transmission' | 'machine' | 'logistics' | 'contraption';
@@ -91,6 +115,32 @@ export interface ContraptionSpec {
   ballast?: number;        // Vertical control authority
   drill?: boolean;         // Mines blocks ahead during flight
   storage?: boolean;       // Onboard inventory storage
+  // Aeronautics & Offroad extensions
+  isAssembler?: boolean;   // Physics Assembler
+  isLevitite?: boolean;    // Anti-gravity Levitite block
+  isWing?: boolean;        // Aerodynamic lift wing
+  isGyro?: boolean;        // Gyroscopic stabilizer
+  isBurner?: boolean;      // Hot-air balloon burner boost
+  isOffroadWheel?: boolean;// Rover / Truck ground traction tire
+  isBorehead?: boolean;    // Wide Tunnel Boring Machine cutter head
+}
+
+export interface MekanismBlockSpec {
+  role: 'generator' | 'storage' | 'machine' | 'cable' | 'pipe' | 'reactor' | 'multiblock' | 'miner' | 'laser' | 'gear' | 'material';
+  fePerTick?: number;      // Positive = generates FE/t, Negative = consumes FE/t
+  feCapacity?: number;     // Internal FE buffer
+  tier?: 'basic' | 'advanced' | 'elite' | 'ultimate';
+  factorySpeed?: number;   // Parallel operations multiplier (1..9)
+  gasOutput?: string;
+}
+
+export interface StorageBlockSpec {
+  role: 'controller' | 'drive' | 'disk' | 'cable' | 'terminal' | 'wireless' | 'quantum' | 'crafter' | 'cpu' | 'bus' | 'inscriber' | 'growth' | 'spatial' | 'press' | 'material';
+  capacityBytes?: number;  // Disk / Cell capacity
+  channels?: number;       // 8 for standard/glass/covered, 32 for dense
+  feDraw?: number;         // Passive FE/AE draw
+  wirelessRange?: number;
+  craftSpeed?: number;     // Crafter / Co-Processor speed tier
 }
 
 export interface BlockDef {
@@ -110,6 +160,8 @@ export interface BlockDef {
   pattern: TexturePattern;
   kinetic?: KineticSpec;
   contraption?: ContraptionSpec;
+  mekanism?: MekanismBlockSpec;
+  storage?: StorageBlockSpec;
   dropId?: number;         // Optional override drop ID (e.g. ores dropping raw/crushed)
 }
 
@@ -582,6 +634,22 @@ export function blockId(key: string): number {
   return getBlockByKey(key).id;
 }
 
+export function tryBlockId(key: string): number {
+  return byKey.get(key)?.id ?? 0;
+}
+
+/**
+ * Registers an additional mod block at ID >= 400 without modifying any base block IDs (0..399).
+ * Safe to call multiple times (idempotent by key).
+ */
+export function registerModBlock(def: Omit<BlockDef, 'id'>): BlockDef {
+  const existing = byKey.get(def.key);
+  if (existing) return existing;
+  const full = reg(def);
+  cachedAtlas = null;
+  return full;
+}
+
 // Fast lookup constants for hot paths
 export const ID = {
   AIR: blockId('air'),
@@ -787,13 +855,15 @@ export function getBlockCollisionBoxes(block: BlockDef, meta: number): LocalBox[
 // Procedural 16x16 Pixel-Art Texture Atlas (20x20 = 400 tiles, zero network I/O)
 // ============================================================================
 let cachedAtlas: HTMLCanvasElement | null = null;
+let cachedAtlasCount = 0;
 
 export function getTextureAtlas(): HTMLCanvasElement {
-  if (cachedAtlas) return cachedAtlas;
+  if (cachedAtlas && cachedAtlasCount === BLOCKS.length) return cachedAtlas;
 
+  const rows = Math.max(ATLAS_ROWS, Math.ceil(BLOCKS.length / ATLAS_COLS));
   const atlas = document.createElement('canvas');
   atlas.width = ATLAS_COLS * TILE_SIZE;
-  atlas.height = ATLAS_ROWS * TILE_SIZE;
+  atlas.height = rows * TILE_SIZE;
   const ctx = atlas.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
 
@@ -805,6 +875,7 @@ export function getTextureAtlas(): HTMLCanvasElement {
   }
 
   cachedAtlas = atlas;
+  cachedAtlasCount = BLOCKS.length;
   return atlas;
 }
 
@@ -1421,6 +1492,163 @@ function drawProceduralTile(ctx: CanvasRenderingContext2D, b: BlockDef, ox: numb
       px(6, 6, '#ffffff', 4, 4);
       px(2, 7, b.color, 12, 2);
       px(7, 2, b.color, 2, 12);
+      break;
+    }
+    case 'crystal_cluster': {
+      // Certus Quartz crystal spikes
+      px(6, 3, b.color, 4, 12);
+      px(7, 1, b.accent, 2, 13);
+      px(2, 7, b.color, 3, 8);
+      px(3, 5, b.accent, 1, 9);
+      px(11, 6, b.color, 3, 9);
+      px(12, 4, b.accent, 1, 10);
+      px(5, 13, shadeHex(b.color, 0.7), 6, 3);
+      break;
+    }
+    case 'meteorite': {
+      fillNoise(b.color, 0.22);
+      for (let i = 0; i < 8; i++) {
+        const cx = 1 + Math.floor(rng() * 12);
+        const cy = 1 + Math.floor(rng() * 12);
+        px(cx, cy, shadeHex(b.color, 0.65), 3, 2);
+        px(cx + 1, cy, b.accent, 1, 1);
+      }
+      break;
+    }
+    case 'aerofoil': {
+      px(0, 5, b.color, 16, 6);
+      px(1, 4, shadeHex(b.color, 1.15), 14, 2);
+      px(0, 9, b.accent, 16, 2);
+      px(2, 6, b.accent, 2, 3);
+      px(12, 6, b.accent, 2, 3);
+      break;
+    }
+    case 'wheel': {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const d = Math.hypot(x - 7.5, y - 7.5);
+          if (d <= 7.5 && d >= 4.2) {
+            px(x, y, (x + y) % 3 === 0 ? shadeHex(b.color, 0.78) : b.color);
+          } else if (d < 4.2 && d >= 1.8) {
+            px(x, y, b.accent);
+          } else if (d < 1.8) {
+            px(x, y, '#dce4eb');
+          }
+        }
+      }
+      break;
+    }
+    case 'borehead': {
+      fillNoise('#383d45', 0.12);
+      for (let y = 1; y < 15; y++) {
+        for (let x = 1; x < 15; x++) {
+          const d = Math.hypot(x - 7.5, y - 7.5);
+          if (d <= 7) {
+            const spiral = Math.sin(Math.atan2(y - 7.5, x - 7.5) * 4 + d * 0.9);
+            px(x, y, spiral > 0.15 ? b.accent : b.color);
+          }
+        }
+      }
+      px(6, 6, '#ffffff', 4, 4);
+      break;
+    }
+    case 'energy_cube': {
+      px(0, 0, '#2a2f38', 16, 16);
+      px(1, 1, '#444c59', 14, 14);
+      px(3, 3, '#171c24', 10, 10);
+      px(4, 4, b.color, 8, 8);
+      px(6, 6, b.accent, 4, 4);
+      px(0, 0, b.color, 3, 3);
+      px(13, 0, b.color, 3, 3);
+      px(0, 13, b.color, 3, 3);
+      px(13, 13, b.color, 3, 3);
+      break;
+    }
+    case 'reactor': {
+      fillNoise('#2c323b', 0.12);
+      px(0, 0, b.color, 16, 2);
+      px(0, 14, b.color, 16, 2);
+      px(0, 0, b.color, 2, 16);
+      px(14, 0, b.color, 2, 16);
+      px(3, 3, '#14181f', 10, 10);
+      px(4, 4, b.accent, 8, 8);
+      px(6, 6, '#ffffff', 4, 4);
+      break;
+    }
+    case 'cable': {
+      px(5, 0, '#2c313a', 6, 16);
+      px(0, 5, '#2c313a', 16, 6);
+      px(6, 0, b.color, 4, 16);
+      px(0, 6, b.color, 16, 4);
+      px(7, 7, b.accent, 2, 2);
+      break;
+    }
+    case 'laser': {
+      px(0, 3, '#39404a', 10, 10);
+      px(2, 5, b.color, 6, 6);
+      px(10, 5, '#6c7582', 3, 6);
+      px(13, 6, b.accent, 3, 4);
+      px(14, 7, '#ffffff', 2, 2);
+      break;
+    }
+    case 'me_drive': {
+      px(0, 0, '#2e3440', 16, 16);
+      px(1, 1, '#434c5e', 14, 14);
+      px(2, 2, '#1b2029', 12, 12);
+      // 10 glowing ME storage disk bay LEDs
+      for (let r = 0; r < 5; r++) {
+        px(3, 3 + r * 2, b.color, 4, 1);
+        px(9, 3 + r * 2, b.accent, 4, 1);
+      }
+      break;
+    }
+    case 'me_terminal': {
+      px(0, 0, '#303744', 16, 16);
+      px(1, 1, '#4c566a', 14, 14);
+      px(2, 2, '#111926', 12, 9);
+      px(3, 3, b.color, 10, 2);
+      px(3, 6, b.accent, 6, 2);
+      px(10, 6, '#6bf0ff', 3, 2);
+      px(2, 12, '#222834', 12, 2);
+      px(4, 12, b.accent, 3, 2);
+      break;
+    }
+    case 'inscriber': {
+      px(1, 1, '#3b4252', 14, 14);
+      px(3, 2, b.color, 10, 3);
+      px(3, 11, b.color, 10, 3);
+      px(5, 6, b.accent, 6, 4);
+      px(6, 7, '#ffffff', 4, 2);
+      break;
+    }
+    case 'spatial': {
+      px(0, 0, '#282c38', 16, 16);
+      px(2, 0, b.color, 12, 16);
+      px(5, 1, b.accent, 6, 14);
+      px(7, 2, '#ffffff', 2, 12);
+      break;
+    }
+    case 'package': {
+      fillNoise(b.color, 0.12);
+      px(0, 0, b.accent, 16, 2);
+      px(0, 14, b.accent, 16, 2);
+      px(0, 0, b.accent, 2, 16);
+      px(14, 0, b.accent, 2, 16);
+      px(7, 2, '#e8dcc5', 2, 12);
+      px(2, 7, '#e8dcc5', 12, 2);
+      break;
+    }
+    case 'rail': {
+      for (let y = 1; y < 16; y += 4) px(1, y, b.accent, 14, 2);
+      px(3, 0, b.color, 2, 16);
+      px(11, 0, b.color, 2, 16);
+      break;
+    }
+    case 'gear_item': {
+      px(4, 2, b.color, 8, 12);
+      px(3, 4, b.accent, 10, 8);
+      px(5, 5, '#ffffff', 6, 3);
+      px(6, 9, b.color, 4, 3);
       break;
     }
   }

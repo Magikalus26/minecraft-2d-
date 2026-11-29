@@ -56,6 +56,13 @@ export class ContraptionEntity {
   public maxRx = 0;
   public minRy = 0;
   public maxRy = 0;
+  public cogX = 0;
+  public cogY = 0;
+  public hasLevitite = false;
+  public hasWings = false;
+  public hasGyro = false;
+  public hasOffroadWheels = false;
+  public hasBorehead = false;
   public rotorAngle = 0;
   public drillCooldown = 0;
 
@@ -69,9 +76,18 @@ export class ContraptionEntity {
 
   public recomputeStats(): void {
     let mass = 0;
+    let sumMx = 0;
+    let sumMy = 0;
     let lift = 0;
     let thrust = 0;
     let ballast = 0;
+    let hasBurner = false;
+    let hasBalloon = false;
+    let hasLevitite = false;
+    let hasWings = false;
+    let hasGyro = false;
+    let hasWheels = false;
+    let hasBorehead = false;
     let minRx = 0;
     let maxRx = 0;
     let minRy = 0;
@@ -79,11 +95,21 @@ export class ContraptionEntity {
 
     for (const cb of this.blocks) {
       const def = getBlock(cb.blockId);
-      mass += Math.max(0.1, def.mass);
+      const m = Math.max(0.05, def.mass);
+      mass += m;
+      sumMx += m * cb.rx;
+      sumMy += m * cb.ry;
+      if (def.pattern === 'balloon') hasBalloon = true;
       if (def.contraption) {
         lift += def.contraption.lift ?? 0;
         thrust += def.contraption.thrust ?? 0;
         ballast += def.contraption.ballast ?? 0;
+        if (def.contraption.isBurner) hasBurner = true;
+        if (def.contraption.isLevitite) hasLevitite = true;
+        if (def.contraption.isWing) hasWings = true;
+        if (def.contraption.isGyro) hasGyro = true;
+        if (def.contraption.isOffroadWheel) hasWheels = true;
+        if (def.contraption.isBorehead) hasBorehead = true;
       }
       if (cb.rx < minRx) minRx = cb.rx;
       if (cb.rx > maxRx) maxRx = cb.rx;
@@ -91,10 +117,19 @@ export class ContraptionEntity {
       if (cb.ry > maxRy) maxRy = cb.ry;
     }
 
+    if (hasBurner && hasBalloon) lift *= 1.35;
+
     this.totalMass = Math.max(0.5, mass);
+    this.cogX = sumMx / this.totalMass;
+    this.cogY = sumMy / this.totalMass;
     this.liftCapacity = lift;
     this.thrustPower = thrust;
     this.ballastPower = Math.max(4, ballast);
+    this.hasLevitite = hasLevitite;
+    this.hasWings = hasWings;
+    this.hasGyro = hasGyro;
+    this.hasOffroadWheels = hasWheels;
+    this.hasBorehead = hasBorehead;
     this.minRx = minRx;
     this.maxRx = maxRx;
     this.minRy = minRy;
@@ -110,7 +145,8 @@ export class ContraptionEntity {
   }
 
   /**
-   * Assembles all glued / chassis-bound blocks around an Airship Helm into a flying entity.
+   * Assembles all glued / chassis-bound blocks around an Airship Helm, Physics Assembler,
+   * Steering Wheel, or Pilot Seat into a free 2D rigid contraption entity.
    */
   public static assembleFromWorld(
     world: World,
@@ -118,7 +154,8 @@ export class ContraptionEntity {
     helmY: number,
     entityId: number,
   ): ContraptionEntity | null {
-    if (world.getBlockId(helmX, helmY) !== ID.AIRSHIP_HELM) return null;
+    const rootDef = getBlock(world.getBlockId(helmX, helmY));
+    if (!rootDef.contraption?.isHelm && !rootDef.contraption?.isAssembler) return null;
 
     const visited = new Set<string>([`${helmX},${helmY}`]);
     const queue: Array<[number, number]> = [[helmX, helmY]];
@@ -140,7 +177,7 @@ export class ContraptionEntity {
 
       const curGlued = world.getGlue(cx, cy) === 1;
       const isChassis = Boolean(def.contraption?.isChassis);
-      const isHelm = Boolean(def.contraption?.isHelm);
+      const isHelm = Boolean(def.contraption?.isHelm || def.contraption?.isAssembler);
 
       for (const [dx, dy] of DIRS) {
         const nx = cx + dx;
@@ -155,7 +192,6 @@ export class ContraptionEntity {
         if (nbDef.shape === 'fluid') continue;
 
         const nbGlued = world.getGlue(nx, ny) === 1;
-        // Connect if either block is glued, chassis, helm-adjacent airship part, or both are contraption parts
         const canConnect =
           nbGlued ||
           (curGlued && isAutoAttachable(nbId)) ||
@@ -171,7 +207,6 @@ export class ContraptionEntity {
 
     if (collected.length === 0) return null;
 
-    // Remove blocks from world grid and build local contraption coordinates
     const localBlocks: ContraptionBlock[] = [];
     for (const c of collected) {
       world.setBlock(c.wx, c.wy, ID.AIR, 0, true);
@@ -194,11 +229,9 @@ export class ContraptionEntity {
     const baseX = Math.round(this.x);
     let baseY = Math.round(this.y);
 
-    // Ensure every block fits inside vertical world bounds
     if (baseY + this.minRy < 2) baseY = 2 - this.minRy;
     if (baseY + this.maxRy > WORLD_HEIGHT - 4) baseY = WORLD_HEIGHT - 4 - this.maxRy;
 
-    // Try slight upward shift if hull overlaps solid ground
     for (let liftTry = 0; liftTry <= 4; liftTry++) {
       let overlaps = false;
       for (const cb of this.blocks) {
@@ -219,14 +252,14 @@ export class ContraptionEntity {
       const tx = baseX + cb.rx;
       const ty = baseY + cb.ry;
       world.setBlock(tx, ty, cb.blockId, cb.meta, true);
-      world.setGlue(tx, ty, 1); // Keep glued so player can tweak & re-launch effortlessly!
+      world.setGlue(tx, ty, 1);
     }
 
     return { helmX: baseX, helmY: baseY };
   }
 
   /**
-   * Steps 2D flight physics, terrain collision, and onboard Create drills/machines.
+   * Steps 2D Aeronautics flight, Offroad Rover traction, Tunnelier boring & terrain collisions.
    */
   public update(
     world: World,
@@ -239,11 +272,14 @@ export class ContraptionEntity {
     const prevY = this.y;
 
     const accelX = 5.5 + (this.thrustPower / this.totalMass) * 5.2;
-    const maxSpeedX = Math.min(14, 3.8 + (this.thrustPower / this.totalMass) * 2.8);
+    const maxSpeedX = Math.min(16, 4.0 + (this.thrustPower / this.totalMass) * 3.0);
 
-    const liftRatio = this.liftCapacity / Math.max(1, this.totalMass);
-    const climbAuthority = 4.2 + (this.ballastPower / this.totalMass) * 4.5 + Math.min(4, liftRatio * 2.2);
-    const maxSpeedY = Math.min(9.5, 3.2 + liftRatio * 2.4);
+    // Aerofoil wings add dynamic aerodynamic lift proportional to horizontal airspeed
+    const wingBonus = this.hasWings ? Math.abs(this.vx) * 2.5 : 0;
+    const effectiveLift = this.liftCapacity + wingBonus;
+    const liftRatio = effectiveLift / Math.max(1, this.totalMass);
+    const climbAuthority = 4.2 + (this.ballastPower / this.totalMass) * 4.5 + Math.min(5, liftRatio * 2.2);
+    const maxSpeedY = Math.min(10.5, 3.2 + liftRatio * 2.4);
 
     // Horizontal propulsion
     if (input?.left) {
@@ -251,38 +287,44 @@ export class ContraptionEntity {
     } else if (input?.right) {
       this.vx += accelX * dt;
     } else {
-      // Smooth aerodynamic damping
-      this.vx *= Math.max(0, 1 - dt * 3.2);
+      const damping = this.hasGyro ? 4.4 : 3.2;
+      this.vx *= Math.max(0, 1 - dt * damping);
       if (Math.abs(this.vx) < 0.03) this.vx = 0;
     }
     this.vx = Math.max(-maxSpeedX, Math.min(maxSpeedX, this.vx));
 
-    // Vertical ballast & buoyancy
+    // Vertical ballast, Levitite anti-gravity, Gyro stabilization, or Offroad ground gravity
     if (input?.up) {
       this.vy -= climbAuthority * dt;
     } else if (input?.down) {
       this.vy += climbAuthority * dt;
-    } else if (this.hoverLock && liftRatio >= 0.45) {
-      this.vy *= Math.max(0, 1 - dt * 4.8);
+    } else if ((this.hoverLock || this.hasLevitite || this.hasGyro) && liftRatio >= 0.45) {
+      this.vy *= Math.max(0, 1 - dt * (this.hasGyro ? 6.5 : 4.8));
       if (Math.abs(this.vy) < 0.03) this.vy = 0;
+    } else if (this.hasOffroadWheels && liftRatio < 0.8) {
+      // Ground rover gravity pulls gently onto terrain
+      this.vy = Math.min(12, this.vy + 14 * dt);
     } else {
-      // Gentle gravity if heavily overloaded or stabilizer disabled
       const netGravity = Math.max(0, 1.0 - liftRatio) * 5.5;
       this.vy += netGravity * dt;
       this.vy *= Math.max(0, 1 - dt * 1.4);
     }
     this.vy = Math.max(-maxSpeedY, Math.min(maxSpeedY, this.vy));
 
-    // Onboard Drills & Saws mine terrain ahead while flying!
+    // Onboard Drills, Saws & Borehead Tunneliers mine terrain ahead!
     this.drillCooldown = Math.max(0, this.drillCooldown - dt);
     if (this.drillCooldown <= 0) {
       this.runOnboardDrills(world, onMineBlock, onEmitParticle);
     }
 
-    // Move horizontally with collision check
+    // Move horizontally with Offroad Rover 1-block slope climbing!
     const targetX = this.x + this.vx * dt;
     if (!this.collidesWorld(world, targetX, this.y)) {
       this.x = targetX;
+    } else if (this.hasOffroadWheels && !this.collidesWorld(world, targetX, this.y - 1.05)) {
+      // Smoothly climb 1-block terrain steps on Offroad Tires
+      this.x = targetX;
+      this.y -= 1.02;
     } else {
       this.vx = 0;
     }
@@ -295,17 +337,19 @@ export class ContraptionEntity {
       this.vy = 0;
     }
 
-    // Visual rotor & thruster animations + steam/propeller particles
+    // Visual rotor, borehead & wheel animations + exhaust particles
     const speedMag = Math.hypot(this.vx, this.vy);
-    this.rotorAngle += (5.5 + speedMag * 1.8) * dt;
+    this.rotorAngle += (5.5 + speedMag * 2.0) * dt;
 
-    if (speedMag > 0.6 && Math.random() < dt * 14) {
+    if (speedMag > 0.5 && Math.random() < dt * 14) {
       for (const cb of this.blocks) {
-        if (cb.blockId === ID.STEAM_THRUSTER || cb.blockId === ID.KINETIC_PROPELLER) {
+        const d = getBlock(cb.blockId);
+        if (cb.blockId === ID.STEAM_THRUSTER || cb.blockId === ID.KINETIC_PROPELLER || d.contraption?.isBurner || d.contraption?.isLevitite) {
+          const col = d.contraption?.isLevitite ? '#c8a6ff' : d.contraption?.isBurner ? '#ff9836' : '#e8f1f5';
           onEmitParticle(
             this.x + cb.rx + 0.5,
             this.y + cb.ry + 0.5,
-            cb.blockId === ID.STEAM_THRUSTER ? '#e8f1f5' : '#ffe199',
+            col,
             -this.vx * 0.4 + (Math.random() - 0.5),
             -0.5 + (Math.random() - 0.5),
           );
@@ -324,20 +368,24 @@ export class ContraptionEntity {
     const dirX = Math.abs(this.vx) > 0.15 ? Math.sign(this.vx) : 1;
     for (const cb of this.blocks) {
       const def = getBlock(cb.blockId);
-      if (!def.contraption?.drill) continue;
+      if (!def.contraption?.drill && !def.contraption?.isBorehead) continue;
 
-      const wx = Math.floor(this.x + cb.rx + 0.5 + dirX * 0.9);
-      const wy = Math.floor(this.y + cb.ry + 0.5);
-      const targetId = world.getBlockId(wx, wy);
-      const targetDef = getBlock(targetId);
+      const boreOffsets = def.contraption.isBorehead ? [-1, 0, 1] : [0];
+      for (const oy of boreOffsets) {
+        const wx = Math.floor(this.x + cb.rx + 0.5 + dirX * 0.95);
+        const wy = Math.floor(this.y + cb.ry + 0.5 + oy);
+        if (wy < 1 || wy >= WORLD_HEIGHT - 2) continue;
+        const targetId = world.getBlockId(wx, wy);
+        const targetDef = getBlock(targetId);
 
-      if (targetId !== ID.AIR && targetDef.hardness >= 0 && targetDef.shape !== 'fluid') {
-        world.setBlock(wx, wy, ID.AIR, 0, true);
-        onMineBlock(targetId, wx, wy);
-        for (let i = 0; i < 4; i++) {
-          onEmitParticle(wx + 0.5, wy + 0.5, targetDef.color, -dirX * 2 + (Math.random() - 0.5), -1.5);
+        if (targetId !== ID.AIR && targetDef.hardness >= 0 && targetDef.shape !== 'fluid') {
+          world.setBlock(wx, wy, ID.AIR, 0, true);
+          onMineBlock(targetId, wx, wy);
+          for (let i = 0; i < 3; i++) {
+            onEmitParticle(wx + 0.5, wy + 0.5, targetDef.color, -dirX * 2 + (Math.random() - 0.5), -1.5);
+          }
+          this.drillCooldown = 0.07;
         }
-        this.drillCooldown = 0.08;
       }
     }
   }
@@ -366,15 +414,14 @@ export class ContraptionEntity {
   }
 
   /**
-   * Returns all world-space collision AABBs of this flying contraption for player deck walking.
+   * Returns all world-space collision AABBs of this contraption for walking on deck.
    */
   public getWorldCollisionBoxes(): Array<{ x0: number; y0: number; x1: number; y1: number }> {
     const out: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
     for (const cb of this.blocks) {
       const def = getBlock(cb.blockId);
       if (!def.solid) continue;
-      // Don't collide player with helm or lanterns so player can walk right through helm & torches on deck
-      if (cb.blockId === ID.AIRSHIP_HELM || def.pattern === 'lantern') continue;
+      if (def.contraption?.isHelm || def.contraption?.isAssembler || def.pattern === 'lantern') continue;
       const locals = getBlockCollisionBoxes(def, cb.meta);
       for (const b of locals) {
         out.push({

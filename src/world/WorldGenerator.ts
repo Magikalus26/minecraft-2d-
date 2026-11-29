@@ -2,7 +2,7 @@
 // WorldGenerator.ts — 8 Biomes x 3 Variants, 16x16 Chunks, Caves, Ores, Fluids
 // ============================================================================
 
-import { BLOCKS, ID, blockId, getBlock } from '../blocks/BlockRegistry';
+import { BLOCKS, ID, blockId, getBlock, tryBlockId } from '../blocks/BlockRegistry';
 import { PerlinNoise2D, hashSeed } from './Noise';
 
 export const CHUNK_SIZE = 16;
@@ -477,12 +477,21 @@ export class World {
           else block = idCrimsite;
         }
 
-        // Ore generation (including Create Copper & Zinc, Alpine Zinc bonus!)
+        // Ore generation (Create Zinc/Copper + Mekanism Tin/Osmium/Uranium/Fluorite/Lead + AE2 Certus)
         const oreN1 = this.noiseOre.noise2D(wx * 0.16 + 10, wy * 0.16);
         const oreN2 = this.noiseOre.noise2D(wx * 0.19 - 25, wy * 0.19 + 40);
         const oreN3 = this.noiseOre.noise2D(wx * 0.22 + 70, wy * 0.22 - 30);
+        const oreN4 = this.noiseOre.noise2D(wx * 0.20 - 80, wy * 0.20 + 90);
 
         const zincBoost = biome.biomeId === 'alpine' ? 0.08 : 0;
+        const idTin = tryBlockId('tin_ore');
+        const idOsmium = tryBlockId('osmium_ore');
+        const idUranium = tryBlockId('uranium_ore');
+        const idFluorite = tryBlockId('fluorite_ore');
+        const idLead = tryBlockId('lead_ore');
+        const idCertus = tryBlockId('certus_quartz_ore');
+        const idChargedCertus = tryBlockId('charged_certus_ore');
+        const idBuddingCertus = tryBlockId('budding_certus_quartz');
 
         if (oreN1 > 0.56 && wy > surfY + 5 && wy < 148) {
           block = ID.COAL_ORE;
@@ -490,6 +499,23 @@ export class World {
           block = deep ? idDeepslateCopper : ID.COPPER_ORE;
         } else if (oreN3 > 0.57 - zincBoost && wy > surfY + 10 && wy < 164) {
           block = deep ? idDeepslateZinc : ID.ZINC_ORE;
+        } else if (idTin && oreN4 > 0.58 && wy > surfY + 8 && wy < 150) {
+          block = idTin;
+        } else if (idOsmium && oreN4 < -0.58 && wy > surfY + 12 && wy < 168) {
+          block = idOsmium;
+        } else if (idLead && oreN1 > 0.48 && oreN4 > 0.44 && wy > 118 && wy < 176) {
+          block = idLead;
+        } else if (idFluorite && oreN2 > 0.45 && oreN4 < -0.45 && wy > 126 && wy < 180) {
+          block = idFluorite;
+        } else if (idUranium && oreN3 > 0.46 && oreN4 < -0.48 && wy > 136 && wy < 186) {
+          block = idUranium;
+        } else if (idCertus && Math.abs(oreN3 - oreN4) > 1.05 && wy > surfY + 10 && wy < 170) {
+          block =
+            idBuddingCertus && Math.abs(oreN1) > 0.52
+              ? idBuddingCertus
+              : idChargedCertus && Math.abs(oreN2) > 0.42
+                ? idChargedCertus
+                : idCertus;
         } else if (oreN1 < -0.58 && wy > surfY + 14 && wy < 170) {
           block = deep ? idDeepslateIron : ID.IRON_ORE;
         } else if (oreN2 < -0.62 && wy > 130 && wy < 182) {
@@ -509,11 +535,14 @@ export class World {
         const caveB = Math.abs(this.noiseCave.noise2D(wx * 0.032 + 100, wy * 0.045));
         const isCave = caveA > 0.34 || (caveB < 0.055 && depth > 12);
         if (isCave) {
-          // Underground mechanical oil pockets or deep lava pools
+          const idCluster = tryBlockId('certus_quartz_cluster');
+          // Underground mechanical oil pockets, deep lava pools, or growing Certus clusters
           if (wy > 175) {
             block = ID.LAVA;
           } else if (wy > 142 && wy < 156 && caveA > 0.48) {
             block = ID.MECHANICAL_OIL;
+          } else if (idCluster && caveA > 0.34 && caveA < 0.365 && this.noiseOre.hashInt(wx, wy) < 0.06) {
+            block = idCluster;
           } else {
             block = ID.AIR;
           }
@@ -531,6 +560,12 @@ export class World {
     if (surfY >= SEA_LEVEL) return;
 
     const r = this.noiseVariant.hashInt(wx, surfY);
+
+    // AE2 Skystone Meteorite craters with 4 Inscriber Presses chest!
+    if (Math.abs(wx) > 26 && Math.abs(wx) % 67 === 0 && r > 0.35) {
+      this.stampSkystoneMeteorite(wx, surfY);
+      return;
+    }
 
     // Flora & biome-specific props
     if (biome.biomeId === 'plains') {
@@ -679,6 +714,50 @@ export class World {
       this.setRaw(wx + d, baseY - 5, ID.WINDMILL_SAIL, -1);
       this.setRaw(wx, baseY - 5 - d, ID.WINDMILL_SAIL, -1);
       this.setRaw(wx, baseY - 5 + d, ID.WINDMILL_SAIL, -1);
+    }
+  }
+
+  public stampSkystoneMeteorite(wx: number, surfY: number): void {
+    const idSkystone = tryBlockId('skystone');
+    const idChest = tryBlockId('meteorite_chest');
+    const idBudding = tryBlockId('budding_certus_quartz');
+    const idCluster = tryBlockId('certus_quartz_cluster');
+    if (!idSkystone || !idChest) return;
+
+    const cy = surfY + 2;
+    for (let dy = -5; dy <= 4; dy++) {
+      for (let dx = -5; dx <= 5; dx++) {
+        const dist = Math.hypot(dx, dy);
+        if (dy < -1 && dist <= 5.2) {
+          this.setBlock(wx + dx, cy + dy, ID.AIR, 0, false);
+        } else if (dist <= 3.6 && dist >= 1.4) {
+          this.setBlock(wx + dx, cy + dy, idSkystone, 0, false);
+          this.setBgBlock(wx + dx, cy + dy, idSkystone, false);
+        } else if (dist < 1.4) {
+          this.setBlock(wx + dx, cy + dy, ID.AIR, 0, false);
+          this.setBgBlock(wx + dx, cy + dy, idSkystone, false);
+        }
+      }
+    }
+    this.setBlock(wx, cy, idChest, 0, false);
+    this.setBgBlock(wx, cy, idSkystone, false);
+    if (idBudding) {
+      this.setBlock(wx - 1, cy + 1, idBudding, 0, false);
+      this.setBlock(wx + 1, cy + 1, idBudding, 0, false);
+    }
+    if (idCluster) {
+      this.setBlock(wx - 1, cy, idCluster, 0, false);
+      this.setBlock(wx + 1, cy, idCluster, 0, false);
+    }
+    const idSkyStairs = tryBlockId('skystone_stairs');
+    const idSkySlab = tryBlockId('skystone_hslab');
+    if (idSkyStairs) {
+      this.setBlock(wx - 4, surfY - 1, idSkyStairs, 0, false);
+      this.setBlock(wx + 4, surfY - 1, idSkyStairs, 1, false);
+    }
+    if (idSkySlab) {
+      this.setBlock(wx - 5, surfY - 1, idSkySlab, 0, false);
+      this.setBlock(wx + 5, surfY - 1, idSkySlab, 0, false);
     }
   }
 
