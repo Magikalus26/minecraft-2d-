@@ -189,35 +189,45 @@ export function stepPlayerPhysics(
     Math.max(player.y, player.y + player.vy * dt) + 0.8,
   );
 
-  // 1. Resolve Horizontal Movement with Auto-Step for Bottom Slabs & Stairs (<= 0.55 block step height!)
+  // 1. Resolve Horizontal Movement with Smooth Auto-Step for Bottom Slabs & Normal Stairs (<= 0.56 block step!)
   const nextX = player.x + player.vx * dt;
   let blockedX = false;
   let stepTargetY = player.y;
+  let hasStepCandidate = false;
 
   for (const b of boxes) {
     if (intersects(nextX - hw, player.y - h, nextX + hw, player.y, b)) {
       const stepHeight = player.y - b.y0;
       if (player.onGround && stepHeight > 0 && stepHeight <= 0.56) {
-        // Candidate auto-step onto slab or stair!
         stepTargetY = Math.min(stepTargetY, b.y0);
+        hasStepCandidate = true;
       } else {
         blockedX = true;
       }
     }
   }
 
-  if (!blockedX && stepTargetY < player.y) {
-    // Verify headroom at stepped-up position
-    let stepClear = true;
-    for (const b of boxes) {
-      if (intersects(nextX - hw, stepTargetY - h, nextX + hw, stepTargetY, b)) {
-        stepClear = false;
-        break;
+  // Try stepping up onto a bottom slab or stair tread (also handles sprinting into 2-step stairs cleanly)
+  if (hasStepCandidate && stepTargetY < player.y) {
+    const canClearAt = (testX: number, testY: number): boolean => {
+      for (const b of boxes) {
+        if (intersects(testX - hw, testY - h, testX + hw, testY, b)) return false;
       }
-    }
-    if (stepClear) {
+      return true;
+    };
+
+    if (canClearAt(nextX, stepTargetY)) {
       player.x = nextX;
       player.y = stepTargetY;
+      blockedX = false;
+    } else if (blockedX) {
+      // Check if we can step up halfway (onto lower stair step) before hitting the upper riser
+      const midX = player.x + (nextX - player.x) * 0.5;
+      if (canClearAt(midX, stepTargetY)) {
+        player.x = midX;
+        player.y = stepTargetY;
+        blockedX = false;
+      }
     } else {
       blockedX = true;
     }

@@ -9,6 +9,7 @@ import {
   TILE_SIZE,
   drawShapedTile,
   getBlock,
+  getBlockCollisionBoxes,
   getTextureAtlas,
 } from '../blocks/BlockRegistry';
 import { KineticNetworkManager } from '../create/KineticNetwork';
@@ -42,6 +43,9 @@ export interface RenderContextState {
   miningTarget: { x: number; y: number; progress: number } | null;
   miningActive: boolean;
   canPlaceGhost: boolean;
+  ghostMergeBlockId?: number | null;
+  ghostLabel?: string;
+  orientationAuto?: boolean;
   toolMode: ToolMode;
   gogglesOn: boolean;
   layerMode: 'fg' | 'bg';
@@ -312,22 +316,81 @@ export class ChunkRenderer {
     }
     ctx.globalAlpha = 1;
 
-    // 8. Green/Red Valid/Invalid Ghost Placement Preview & Hover Outline + Mining Cracks
+    // 8. Smart Sub-Cell Ghost Placement Preview (Green Valid / Cyan Fusion / Red Blocked) & Mining Cracks
     if (state.hoverTile) {
       const hx = worldToScreenX(state.hoverTile.x);
       const hy = worldToScreenY(state.hoverTile.y);
+      const isMerge = Boolean(state.ghostMergeBlockId && state.ghostMergeBlockId > 0);
 
       if (state.toolMode === 'place' && state.selectedBlockId > 0) {
-        const b = getBlock(state.selectedBlockId);
-        const asx = (b.id % ATLAS_COLS) * TILE_SIZE;
-        const asy = Math.floor(b.id / ATLAS_COLS) * TILE_SIZE;
-        ctx.globalAlpha = 0.52;
-        drawShapedTile(ctx, atlas, b, state.placeMeta, asx, asy, hx, hy, tilePx);
+        const previewBlock = isMerge ? getBlock(state.ghostMergeBlockId!) : getBlock(state.selectedBlockId);
+        const selDef = getBlock(state.selectedBlockId);
+        const asx = (previewBlock.id % ATLAS_COLS) * TILE_SIZE;
+        const asy = Math.floor(previewBlock.id / ATLAS_COLS) * TILE_SIZE;
+        const isShaped = selDef.shape === 'hslab' || selDef.shape === 'vslab' || selDef.shape === 'stairs';
+
+        // Sub-cell half / 4-quadrant guide lines when in Auto mode
+        if (state.orientationAuto && isShaped && !isMerge) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          if (selDef.shape === 'hslab' || selDef.shape === 'stairs') {
+            ctx.moveTo(hx + 1, hy + tilePx * 0.5);
+            ctx.lineTo(hx + tilePx - 1, hy + tilePx * 0.5);
+          }
+          if (selDef.shape === 'vslab' || selDef.shape === 'stairs') {
+            ctx.moveTo(hx + tilePx * 0.5, hy + 1);
+            ctx.lineTo(hx + tilePx * 0.5, hy + tilePx - 1);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Semi-transparent shaped tile silhouette
+        ctx.globalAlpha = isMerge ? 0.62 : 0.56;
+        drawShapedTile(ctx, atlas, previewBlock, isMerge ? 0 : state.placeMeta, asx, asy, hx, hy, tilePx);
         ctx.globalAlpha = 1;
-        ctx.fillStyle = state.canPlaceGhost ? 'rgba(84, 209, 122, 0.24)' : 'rgba(228, 87, 79, 0.28)';
-        ctx.fillRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
+
+        // Tint exact AABB silhouette boxes (emerald valid / cyan fusion / crimson blocked)
+        const tintCol = isMerge
+          ? 'rgba(95, 214, 245, 0.28)'
+          : state.canPlaceGhost
+            ? 'rgba(84, 209, 122, 0.26)'
+            : 'rgba(228, 87, 79, 0.3)';
+        const boxBorder = isMerge ? '#5fd6f5' : state.canPlaceGhost ? '#54d17a' : '#e4574f';
+        const boxes = getBlockCollisionBoxes(previewBlock, isMerge ? 0 : state.placeMeta);
+        ctx.fillStyle = tintCol;
+        ctx.strokeStyle = boxBorder;
+        ctx.lineWidth = 2;
+        if (boxes.length > 0) {
+          for (const bx of boxes) {
+            const rx = hx + bx.x0 * tilePx;
+            const ry = hy + bx.y0 * tilePx;
+            const rw = (bx.x1 - bx.x0) * tilePx;
+            const rh = (bx.y1 - bx.y0) * tilePx;
+            ctx.fillRect(rx, ry, rw, rh);
+            ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+          }
+        } else {
+          ctx.fillRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
+        }
+
+        // Floating orientation / fusion pill above hovered slab or stair
+        if (state.ghostLabel && (isShaped || isMerge)) {
+          this.drawNetworkPill(
+            ctx,
+            hx + tilePx * 0.5,
+            hy - 4,
+            state.ghostLabel,
+            boxBorder,
+            isMerge ? '#d6f7ff' : state.canPlaceGhost ? '#d1ffe0' : '#ffb8b3',
+          );
+        }
       }
 
+      // Outer 1x1 cell frame
       ctx.strokeStyle =
         state.toolMode === 'wrench'
           ? '#f2c144'
@@ -336,13 +399,15 @@ export class ChunkRenderer {
             : state.toolMode === 'configurator'
               ? '#5fd6f5'
               : state.toolMode === 'place' && state.selectedBlockId > 0
-                ? state.canPlaceGhost
-                  ? '#54d17a'
-                  : '#e4574f'
+                ? isMerge
+                  ? '#5fd6f5'
+                  : state.canPlaceGhost
+                    ? 'rgba(84, 209, 122, 0.72)'
+                    : 'rgba(228, 87, 79, 0.85)'
                 : state.layerMode === 'bg'
                   ? '#e38252'
                   : 'rgba(255, 255, 255, 0.85)';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(hx + 1, hy + 1, tilePx - 2, tilePx - 2);
     }
 

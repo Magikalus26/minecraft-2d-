@@ -798,12 +798,85 @@ export interface LocalBox {
   y1: number;
 }
 
+// Meta high-bit flags for merged double slabs (100% backward-compatible with v1 saves)
+export const MERGED_HSLAB_BIT = 0x40;
+export const MERGED_VSLAB_BIT = 0x80;
+
+/**
+ * Given a horizontal or vertical slab block ID (e.g. oak_planks_hslab, skystone_vslab),
+ * returns its matching full-block ID (e.g. oak_planks, skystone), or null for standalone slabs.
+ */
+export function getFullBlockIdForSlab(slabId: number): number | null {
+  const def = getBlock(slabId);
+  if (def.shape === 'hslab' && def.key.endsWith('_hslab')) {
+    const base = byKey.get(def.key.slice(0, -6));
+    return base && base.shape === 'full' ? base.id : null;
+  }
+  if (def.shape === 'vslab' && def.key.endsWith('_vslab')) {
+    const base = byKey.get(def.key.slice(0, -6));
+    return base && base.shape === 'full' ? base.id : null;
+  }
+  return null;
+}
+
+/**
+ * Given a full block ID that was created by merging 2 opposing slabs, returns the slab ID to drop x2 on mining.
+ */
+export function getSlabIdForFullBlock(fullId: number, shape: 'hslab' | 'vslab'): number | null {
+  const def = getBlock(fullId);
+  const slab = byKey.get(`${def.key}_${shape}`);
+  return slab && slab.shape === shape ? slab.id : null;
+}
+
+/**
+ * Sub-cell contextual orientation computation (Minecraft-style):
+ * - Horizontal slab: bottom half (localY >= 0.5) -> 0 (Bas), top half (localY < 0.5) -> 1 (Haut)
+ * - Vertical slab: left half (localX < 0.5) -> 0 (Gauche), right half (localX >= 0.5) -> 1 (Droite)
+ * - Stairs (4 quadrants):
+ *     Bas-Gauche  (x < 0.5, y >= 0.5) -> 0 (marche montant vers la droite)
+ *     Bas-Droite  (x >= 0.5, y >= 0.5) -> 1 (marche montant vers la gauche)
+ *     Haut-Droite (x >= 0.5, y < 0.5) -> 2 (escalier inversé sous plafond à droite)
+ *     Haut-Gauche (x < 0.5, y < 0.5) -> 3 (escalier inversé sous plafond à gauche)
+ */
+export function computeSmartPlacementMeta(def: BlockDef, localX: number, localY: number): number {
+  const lx = Math.max(0, Math.min(0.9999, localX));
+  const ly = Math.max(0, Math.min(0.9999, localY));
+
+  if (def.shape === 'hslab') {
+    return ly >= 0.5 ? 0 : 1;
+  }
+  if (def.shape === 'vslab') {
+    return lx < 0.5 ? 0 : 1;
+  }
+  if (def.shape === 'stairs') {
+    if (ly >= 0.5) {
+      return lx < 0.5 ? 0 : 1;
+    }
+    return lx < 0.5 ? 3 : 2;
+  }
+  return 0;
+}
+
+export function getPlacementOrientationLabel(def: BlockDef, meta: number, isMerge = false): string {
+  if (isMerge) return '⊕ FUSION';
+  const orient = meta & 3;
+  if (def.shape === 'hslab') return (orient & 1) === 0 ? '▬ BAS' : '▀ HAUT';
+  if (def.shape === 'vslab') return (orient & 1) === 0 ? '▌ GAUCHE' : '▐ DROITE';
+  if (def.shape === 'stairs') {
+    if (orient === 0) return '◢ BAS-G';
+    if (orient === 1) return '◣ BAS-D';
+    if (orient === 3) return '◤ HAUT-G';
+    return '◥ HAUT-D';
+  }
+  return `↻ ${orient * 90}°`;
+}
+
 /**
  * Returns 1 or 2 AABB sub-boxes in [0..1]x[0..1] for any block shape & metadata.
  * - Full: [0,0,1,1]
  * - HSlab: meta 0 = bottom [0,0.5,1,1], meta 1 = top [0,0,1,0.5]
  * - VSlab: meta 0 = left [0,0,0.5,1], meta 1 = right [0.5,0,1,1]
- * - Stairs: 4 orientations (0: step-right bottom, 1: step-left bottom, 2: inverted left, 3: inverted right)
+ * - Stairs: 4 orientations (0: bottom+right-top, 1: bottom+left-top, 2: top+right-bottom, 3: top+left-bottom)
  */
 export function getBlockCollisionBoxes(block: BlockDef, meta: number): LocalBox[] {
   if (!block.solid) return [];
@@ -822,8 +895,8 @@ export function getBlockCollisionBoxes(block: BlockDef, meta: number): LocalBox[
     case 'stairs':
       // 0: bottom + right-top (climbs left->right)
       // 1: bottom + left-top (climbs right->left)
-      // 2: top + right-bottom (inverted)
-      // 3: top + left-bottom (inverted)
+      // 2: top + right-bottom (inverted ceiling right)
+      // 3: top + left-bottom (inverted ceiling left)
       if (orient === 0) {
         return [
           { x0: 0, y0: 0.5, x1: 1, y1: 1 },
@@ -894,7 +967,8 @@ export function drawBlockIconToCanvas(canvas: HTMLCanvasElement, blockIdVal: num
 }
 
 /**
- * Draws a tile from the procedural atlas applying geometric clipping for slabs & 4-way stairs.
+ * Draws a tile from the procedural atlas applying geometric clipping & crisp pixel-art
+ * bevel shading on internal edges for horizontal slabs, vertical slabs & 4-way stairs.
  */
 export function drawShapedTile(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -910,29 +984,42 @@ export function drawShapedTile(
   const orient = meta & 3;
   const half = size * 0.5;
   const halfSrc = TILE_SIZE * 0.5;
+  const pxEdge = Math.max(1, Math.round(size / 16));
 
   if (b.shape === 'hslab') {
     if ((orient & 1) === 0) {
+      // Bottom slab [0, 0.5, 1, 1]
       ctx.drawImage(atlas, sx, sy + halfSrc, TILE_SIZE, halfSrc, dx, dy + half, size, half);
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(dx, dy + half, size, Math.max(1, size / 16));
-    } else {
-      ctx.drawImage(atlas, sx, sy, TILE_SIZE, halfSrc, dx, dy, size, half);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(dx, dy + half, size, pxEdge);
       ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(dx, dy + half - Math.max(1, size / 16), size, Math.max(1, size / 16));
+      ctx.fillRect(dx, dy + size - pxEdge, size, pxEdge);
+    } else {
+      // Top slab [0, 0, 1, 0.5]
+      ctx.drawImage(atlas, sx, sy, TILE_SIZE, halfSrc, dx, dy, size, half);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(dx, dy, size, pxEdge);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(dx, dy + half - pxEdge, size, pxEdge);
     }
     return;
   }
 
   if (b.shape === 'vslab') {
     if ((orient & 1) === 0) {
+      // Left vertical slab [0, 0, 0.5, 1]
       ctx.drawImage(atlas, sx, sy, halfSrc, TILE_SIZE, dx, dy, half, size);
-      ctx.fillStyle = 'rgba(0,0,0,0.2)';
-      ctx.fillRect(dx + half - Math.max(1, size / 16), dy, Math.max(1, size / 16), size);
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.fillRect(dx, dy, pxEdge, size);
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(dx + half - pxEdge, dy, pxEdge, size);
     } else {
+      // Right vertical slab [0.5, 0, 1, 1]
       ctx.drawImage(atlas, sx + halfSrc, sy, halfSrc, TILE_SIZE, dx + half, dy, half, size);
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(dx + half, dy, Math.max(1, size / 16), size);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(dx + half, dy, pxEdge, size);
+      ctx.fillStyle = 'rgba(0,0,0,0.24)';
+      ctx.fillRect(dx + size - pxEdge, dy, pxEdge, size);
     }
     return;
   }
@@ -956,8 +1043,40 @@ export function drawShapedTile(
         (box.y1 - box.y0) * size,
       );
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    ctx.fillRect(dx, dy + (orient < 2 ? half : 0), size, Math.max(1, size / 16));
+    // Crisp internal L-corner bevel highlights & shadows for pixel-art depth
+    if (orient === 0) {
+      // Bottom + Right-Top (climbs left -> right)
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(dx, dy + half, half, pxEdge);          // lower tread top highlight
+      ctx.fillRect(dx + half, dy, half, pxEdge);          // upper tread top highlight
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(dx + half, dy, pxEdge, half);          // vertical riser inner shadow
+      ctx.fillRect(dx, dy + size - pxEdge, size, pxEdge); // base underside shadow
+    } else if (orient === 1) {
+      // Bottom + Left-Top (climbs right -> left)
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(dx + half, dy + half, half, pxEdge);   // lower tread top highlight
+      ctx.fillRect(dx, dy, half, pxEdge);                 // upper tread top highlight
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(dx + half - pxEdge, dy, pxEdge, half); // vertical riser inner shadow
+      ctx.fillRect(dx, dy + size - pxEdge, size, pxEdge); // base underside shadow
+    } else if (orient === 2) {
+      // Top + Right-Bottom (inverted ceiling right)
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(dx, dy, size, pxEdge);                 // top roof highlight
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(dx, dy + half - pxEdge, half, pxEdge); // recessed ceiling shadow
+      ctx.fillRect(dx + half, dy + half, pxEdge, half);   // inner hanging riser shadow
+      ctx.fillRect(dx + half, dy + size - pxEdge, half, pxEdge);
+    } else {
+      // Top + Left-Bottom (inverted ceiling left)
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(dx, dy, size, pxEdge);                 // top roof highlight
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(dx + half, dy + half - pxEdge, half, pxEdge); // recessed ceiling shadow
+      ctx.fillRect(dx + half - pxEdge, dy + half, pxEdge, half); // inner hanging riser shadow
+      ctx.fillRect(dx, dy + size - pxEdge, half, pxEdge);
+    }
     return;
   }
 
