@@ -3,22 +3,24 @@
 // Compact Tool Sidebar, Pinch/Preset Zoom, Flight HUD & Keyboard/Mouse
 // ============================================================================
 
+import { BlockShape } from '../blocks/BlockRegistry';
 import { FlightInput } from '../physics/ContraptionEntity';
 import { MoveInput } from '../physics/PlayerPhysics';
 
 export type ToolMode = 'place' | 'wrench' | 'glue' | 'configurator';
 export type LayerMode = 'fg' | 'bg';
+export type OrientationLock = 'auto' | 0 | 1 | 2 | 3;
 
 const ZOOM_PRESETS = [0.75, 1.05, 1.45, 1.95];
 
 export interface ControlsCallbacks {
   onModeChange: (mode: ToolMode) => void;
   onLayerToggle: (layer: LayerMode) => void;
-  onRotate: (meta: number) => void;
+  onRotate: (lock: OrientationLock, label: string) => void;
   onZoomChange: (zoom: number) => void;
-  onCanvasActionStart: (screenX: number, screenY: number, button: number) => void;
+  onCanvasActionStart: (screenX: number, screenY: number, button: number, pointerType: string) => void;
   onCanvasActionMove: (screenX: number, screenY: number) => void;
-  onCanvasActionEnd: () => void;
+  onCanvasActionEnd: (cancelled: boolean) => void;
   onMineHold: (active: boolean) => void;
   onPrimaryActionHold: (active: boolean) => void;
   onOpenWirelessGrid: () => void;
@@ -39,8 +41,10 @@ export class TouchControls {
 
   public toolMode: ToolMode = 'place';
   public layerMode: LayerMode = 'fg';
+  public orientationLock: OrientationLock = 'auto';
   public placeMeta = 0;
   public zoom = 1.05;
+  private selectedShape: BlockShape = 'full';
 
   // Virtual Joystick state
   private stickPointerId: number | null = null;
@@ -95,6 +99,7 @@ export class TouchControls {
     this.bindCanvasPointers();
     this.bindKeyboard();
     this.refreshActionAppearance();
+    this.refreshOrientationButton();
   }
 
   public setToolMode(mode: ToolMode, silent = false): void {
@@ -338,11 +343,50 @@ export class TouchControls {
     this.btnAction.addEventListener('pointerleave', endAction);
   }
 
+  public setSelectedShape(shape: BlockShape): void {
+    if (this.selectedShape === shape) return;
+    this.selectedShape = shape;
+    // Clamp locked orientation if switching from 4-way stairs to 2-way slab
+    if ((shape === 'hslab' || shape === 'vslab') && typeof this.orientationLock === 'number' && this.orientationLock > 1) {
+      this.orientationLock = (this.orientationLock & 1) as 0 | 1;
+      this.placeMeta = this.orientationLock;
+    }
+    this.refreshOrientationButton();
+  }
+
+  public getOrientationLabel(): string {
+    if (this.orientationLock === 'auto') return '◎ AUTO';
+    const v = this.orientationLock;
+    if (this.selectedShape === 'hslab') return v === 0 ? '▬ BAS' : '▀ HAUT';
+    if (this.selectedShape === 'vslab') return v === 0 ? '▌ GAUCHE' : '▐ DROITE';
+    if (this.selectedShape === 'stairs') {
+      if (v === 0) return '◢ BAS-G';
+      if (v === 1) return '◣ BAS-D';
+      if (v === 3) return '◤ HAUT-G';
+      return '◥ HAUT-D';
+    }
+    return `↻ ${v * 90}°`;
+  }
+
+  public refreshOrientationButton(): void {
+    this.btnRotate.textContent = this.getOrientationLabel();
+    this.btnRotate.classList.toggle('active', this.orientationLock !== 'auto');
+  }
+
   public cycleRotation(): void {
-    this.placeMeta = (this.placeMeta + 1) & 3;
-    const deg = this.placeMeta * 90;
-    this.btnRotate.textContent = `↻ ${deg}°`;
-    this.cb.onRotate(this.placeMeta);
+    let seq: OrientationLock[];
+    if (this.selectedShape === 'hslab' || this.selectedShape === 'vslab') {
+      seq = ['auto', 0, 1];
+    } else if (this.selectedShape === 'stairs') {
+      seq = ['auto', 0, 1, 3, 2];
+    } else {
+      seq = ['auto', 0, 1, 2, 3];
+    }
+    const curIdx = seq.indexOf(this.orientationLock);
+    this.orientationLock = seq[(curIdx + 1) % seq.length];
+    this.placeMeta = this.orientationLock === 'auto' ? 0 : this.orientationLock;
+    this.refreshOrientationButton();
+    this.cb.onRotate(this.orientationLock, this.getOrientationLabel());
   }
 
   private bindFlightControls(): void {
@@ -396,7 +440,7 @@ export class TouchControls {
 
       if (this.activeCanvasPointers.size === 2) {
         this.isPinching = true;
-        this.cb.onCanvasActionEnd();
+        this.cb.onCanvasActionEnd(true);
         const pts = Array.from(this.activeCanvasPointers.values());
         this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         this.pinchStartZoom = this.zoom;
@@ -404,7 +448,7 @@ export class TouchControls {
       }
 
       if (!this.isPinching && this.activeCanvasPointers.size === 1) {
-        this.cb.onCanvasActionStart(e.clientX, e.clientY, e.button);
+        this.cb.onCanvasActionStart(e.clientX, e.clientY, e.button, e.pointerType || 'mouse');
       }
     });
 
@@ -427,12 +471,13 @@ export class TouchControls {
     });
 
     const onUp = (e: PointerEvent) => {
+      const wasPinching = this.isPinching;
       this.activeCanvasPointers.delete(e.pointerId);
       if (this.activeCanvasPointers.size < 2) {
         this.isPinching = false;
       }
       if (this.activeCanvasPointers.size === 0) {
-        this.cb.onCanvasActionEnd();
+        this.cb.onCanvasActionEnd(wasPinching || e.type === 'pointercancel');
       }
     };
     this.canvas.addEventListener('pointerup', onUp);

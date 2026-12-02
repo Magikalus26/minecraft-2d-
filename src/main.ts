@@ -2,7 +2,20 @@
 // main.ts — 60 FPS Game Loop, Chunk Engine, Create + 4 Mods, Airships & iPhone 16e UI
 // ============================================================================
 
-import { BLOCKS, ID, drawBlockIconToCanvas, getBlock, getTextureAtlas } from './blocks/BlockRegistry';
+import {
+  BLOCKS,
+  ID,
+  MERGED_HSLAB_BIT,
+  MERGED_VSLAB_BIT,
+  computeSmartPlacementMeta,
+  drawBlockIconToCanvas,
+  getBlock,
+  getBlockCollisionBoxes,
+  getFullBlockIdForSlab,
+  getPlacementOrientationLabel,
+  getSlabIdForFullBlock,
+  getTextureAtlas,
+} from './blocks/BlockRegistry';
 import { CREATE_RECIPES, KineticNetworkManager } from './create/KineticNetwork';
 import { buildDemoTunnelRover, registerAeronauticsMod } from './mods/aeronautics';
 import { CreateExtensionManager } from './mods/create';
@@ -115,9 +128,12 @@ class MinecraftCreateGame {
   private pointerActive = false;
   private pointerButton = 0;
   private pointerStartedOnTerrain = false;
+  private touchAimingPlacement = false;
   private mineButtonHold = false;
   private primaryActionHold = false;
   private hoverTile: { x: number; y: number } | null = null;
+  private hoverLocalX = 0.25;
+  private hoverLocalY = 0.75;
   private miningTarget: { x: number; y: number; progress: number } | null = null;
   private placeCooldown = 0;
 
@@ -161,15 +177,17 @@ class MinecraftCreateGame {
     this.controls = new TouchControls(this.canvas, {
       onModeChange: (mode) => this.onModeChange(mode),
       onLayerToggle: (layer) => this.onLayerToggle(layer),
-      onRotate: (meta) => this.showToast(`Orientation : ${meta * 90}°`),
+      onRotate: (lock, label) =>
+        this.showToast(
+          lock === 'auto'
+            ? 'Orientation : Auto (par zone touchée dans le bloc)'
+            : `Orientation verrouillée : ${label}`,
+        ),
       onZoomChange: () => {},
-      onCanvasActionStart: (sx, sy, btn) => this.handleCanvasPointerStart(sx, sy, btn),
+      onCanvasActionStart: (sx, sy, btn, pointerType) =>
+        this.handleCanvasPointerStart(sx, sy, btn, pointerType),
       onCanvasActionMove: (sx, sy) => this.handleCanvasPointerMove(sx, sy),
-      onCanvasActionEnd: () => {
-        this.pointerActive = false;
-        this.pointerStartedOnTerrain = false;
-        this.miningTarget = null;
-      },
+      onCanvasActionEnd: (cancelled) => this.handleCanvasPointerEnd(cancelled),
       onMineHold: (active) => {
         this.mineButtonHold = active;
         if (!active) this.miningTarget = null;
@@ -340,7 +358,63 @@ class MinecraftCreateGame {
     );
   }
 
-  private canPlaceAt(tx: number, ty: number): boolean {
+  private isSmartShapedBlock(blockId: number): boolean {
+    if (blockId <= 0) return false;
+    const sh = getBlock(blockId).shape;
+    return sh === 'hslab' || sh === 'vslab' || sh === 'stairs';
+  }
+
+  private getResolvedPlaceMeta(selectedId: number, localX: number, localY: number): number {
+    if (selectedId <= 0) return 0;
+    const def = getBlock(selectedId);
+    if (this.controls.orientationLock !== 'auto') {
+      if (def.shape === 'hslab' || def.shape === 'vslab') {
+        return this.controls.orientationLock & 1;
+      }
+      return this.controls.orientationLock & 3;
+    }
+    return computeSmartPlacementMeta(def, localX, localY);
+  }
+
+  private getMergeFullBlockAt(tx: number, ty: number, selectedId: number, targetMeta: number): number | null {
+    if (this.controls.layerMode !== 'fg' || selectedId <= 0) return null;
+    const selDef = getBlock(selectedId);
+    if (selDef.shape !== 'hslab' && selDef.shape !== 'vslab') return null;
+    const existingId = this.world.getBlockId(tx, ty);
+    if (existingId !== selectedId) return null;
+    const existingMeta = this.world.getMeta(tx, ty);
+    if ((existingMeta & 1) === (targetMeta & 1)) return null;
+    return getFullBlockIdForSlab(selectedId);
+  }
+
+  private wouldBlockOverlapPlayer(tx: number, ty: number, blockId: number, meta: number): boolean {
+    const def = getBlock(blockId);
+    if (!def.solid) return false;
+    const boxes = getBlockCollisionBoxes(def, meta);
+    const hw = this.player.width * 0.44;
+    const px0 = this.player.x - hw;
+    const px1 = this.player.x + hw;
+    const py0 = this.player.y - this.player.height;
+    const py1 = this.player.y;
+    for (const b of boxes) {
+      if (tx + b.x0 < px1 && tx + b.x1 > px0 && ty + b.y0 < py1 && ty + b.y1 > py0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateHoverFromScreen(sx: number, sy: number): { x: number; y: number } {
+    const wf = this.screenToWorldFloat(sx, sy);
+    const tx = Math.floor(wf.x);
+    const ty = Math.floor(wf.y);
+    this.hoverTile = { x: tx, y: ty };
+    this.hoverLocalX = wf.x - tx;
+    this.hoverLocalY = wf.y - ty;
+    return this.hoverTile;
+  }
+
+  private canPlaceAt(tx: number, ty: number, targetMeta?: number): boolean {
     if (ty < 1 || ty >= WORLD_HEIGHT - 2) return false;
     const selectedId = this.inventory.getSelectedBlockId();
     if (selectedId <= 0) return false;
@@ -364,29 +438,30 @@ class MinecraftCreateGame {
       return true;
     }
 
+    const resolvedMeta = targetMeta ?? this.getResolvedPlaceMeta(selectedId, this.hoverLocalX, this.hoverLocalY);
+
+    // Opposing slab of same material merges into a full block
+    const mergeFullId = this.getMergeFullBlockAt(tx, ty, selectedId, resolvedMeta);
+    if (mergeFullId !== null) {
+      return !this.wouldBlockOverlapPlayer(tx, ty, mergeFullId, 0);
+    }
+
     const existingDef = getBlock(existingId);
     if (existingId !== ID.AIR && existingDef.shape !== 'fluid') return false;
 
-    if (selDef.solid) {
-      const hw = this.player.width * 0.45;
-      const overlapsPlayer =
-        tx < this.player.x + hw &&
-        tx + 1 > this.player.x - hw &&
-        ty < this.player.y &&
-        ty + 1 > this.player.y - this.player.height;
-      if (overlapsPlayer) return false;
-    }
+    if (this.wouldBlockOverlapPlayer(tx, ty, selectedId, resolvedMeta)) return false;
     return true;
   }
 
-  private handleCanvasPointerStart(sx: number, sy: number, button: number): void {
+  private handleCanvasPointerStart(sx: number, sy: number, button: number, pointerType: string): void {
     if (this.inventory.isModalOpen()) return;
     this.pointerScreenX = sx;
     this.pointerScreenY = sy;
     this.pointerActive = true;
     this.pointerButton = button;
     this.pointerStartedOnTerrain = false;
-    this.hoverTile = this.screenToWorldTile(sx, sy);
+    this.touchAimingPlacement = false;
+    const tile = this.updateHoverFromScreen(sx, sy);
 
     // Tap a flying contraption's helm to mount & pilot it!
     const wf = this.screenToWorldFloat(sx, sy);
@@ -399,8 +474,8 @@ class MinecraftCreateGame {
       }
     }
 
-    const tx = this.hoverTile.x;
-    const ty = this.hoverTile.y;
+    const tx = tile.x;
+    const ty = tile.y;
 
     // Desktop right-click always places or opens targeted machine
     if (button === 2) {
@@ -429,13 +504,31 @@ class MinecraftCreateGame {
     }
 
     // Default 'place' mode on direct canvas tap:
-    // - Tapping empty space (or bg layer) places cleanly without breaking anything
+    // - Tapping empty space, bg layer, or an opposing same-material slab places/merges cleanly
+    // - On iPhone touch in AUTO mode with a slab/stair, hold & slide previews exact orientation in real time, releasing places!
     // - Tapping an interactive machine opens Atelier -> Machine Active directly
     // - Holding solid terrain mines smoothly (plus dedicated MINER button is always available)
     const existingId = this.world.getBlockId(tx, ty);
     const existingDef = getBlock(existingId);
+    const selectedId = this.inventory.getSelectedBlockId();
+    const targetMeta = this.getResolvedPlaceMeta(selectedId, this.hoverLocalX, this.hoverLocalY);
+    const mergeFullId = this.getMergeFullBlockAt(tx, ty, selectedId, targetMeta);
+    const isEmptyOrFluid = this.controls.layerMode === 'bg' || existingId === ID.AIR || existingDef.shape === 'fluid';
+    const isSameSlabForMerge = mergeFullId !== null;
 
-    if (this.controls.layerMode === 'bg' || existingId === ID.AIR || existingDef.shape === 'fluid') {
+    if (
+      pointerType === 'touch' &&
+      this.controls.layerMode === 'fg' &&
+      this.controls.orientationLock === 'auto' &&
+      this.isSmartShapedBlock(selectedId) &&
+      (isEmptyOrFluid || isSameSlabForMerge)
+    ) {
+      // Touch hold-to-preview: slide thumb to choose bottom/top/left/right/quadrant/fusion, release to commit!
+      this.touchAimingPlacement = true;
+      return;
+    }
+
+    if (isEmptyOrFluid || isSameSlabForMerge) {
       this.performPlaceOrInteract(tx, ty);
     } else if (
       existingId === ID.DEPOT ||
@@ -443,7 +536,7 @@ class MinecraftCreateGame {
       existingId === ID.MECHANICAL_BELT ||
       existingId === ID.MILLSTONE
     ) {
-      if (this.inventory.getSelectedBlockId() > 0 && getBlock(this.inventory.getSelectedBlockId()).shape === 'item') {
+      if (selectedId > 0 && getBlock(selectedId).shape === 'item') {
         this.performPlaceOrInteract(tx, ty);
       } else {
         this.openMachinePanelForTile(tx, ty);
@@ -458,14 +551,34 @@ class MinecraftCreateGame {
   private handleCanvasPointerMove(sx: number, sy: number): void {
     this.pointerScreenX = sx;
     this.pointerScreenY = sy;
-    this.hoverTile = this.screenToWorldTile(sx, sy);
+    const tile = this.updateHoverFromScreen(sx, sy);
 
     if (this.pointerActive && this.controls.toolMode === 'glue') {
-      this.applySuperGlue(this.hoverTile.x, this.hoverTile.y, true);
+      this.applySuperGlue(tile.x, tile.y, true);
     }
   }
 
+  private handleCanvasPointerEnd(cancelled: boolean): void {
+    if (
+      !cancelled &&
+      this.touchAimingPlacement &&
+      this.hoverTile &&
+      !this.inventory.isModalOpen() &&
+      this.player.pilotingId === null
+    ) {
+      this.performPlaceOrInteract(this.hoverTile.x, this.hoverTile.y);
+    }
+    this.touchAimingPlacement = false;
+    this.pointerActive = false;
+    this.pointerStartedOnTerrain = false;
+    this.miningTarget = null;
+  }
+
   private triggerPrimaryActionButton(): void {
+    if (!this.hoverTile) {
+      this.hoverLocalX = this.player.facing >= 0 ? 0.25 : 0.75;
+      this.hoverLocalY = 0.75;
+    }
     const t = this.getReachTargetTile();
     this.hoverTile = t;
     const mode = this.controls.toolMode;
@@ -622,21 +735,41 @@ class MinecraftCreateGame {
       return;
     }
 
-    // Foreground placement
+    // Foreground placement (smart sub-cell orientation & double-slab fusion)
+    const targetMeta = this.getResolvedPlaceMeta(selectedId, this.hoverLocalX, this.hoverLocalY);
+
+    // Double-slab fusion: placing an opposing horizontal or vertical slab of the same material merges into 1 full block
+    const mergeFullId = this.getMergeFullBlockAt(tx, ty, selectedId, targetMeta);
+    if (mergeFullId !== null) {
+      if (this.wouldBlockOverlapPlayer(tx, ty, mergeFullId, 0)) return;
+      if (this.inventory.consumeSelected(1)) {
+        const mergeBit = selDef.shape === 'hslab' ? MERGED_HSLAB_BIT : MERGED_VSLAB_BIT;
+        this.world.setBlock(tx, ty, mergeFullId, mergeBit, true);
+        this.sfx.place();
+        this.placeCooldown = 0.14;
+        for (let i = 0; i < 6; i++) {
+          this.kinetics.emitParticle(
+            tx + 0.5 + (Math.random() - 0.5) * 0.7,
+            ty + 0.5 + (Math.random() - 0.5) * 0.7,
+            '#74f2ff',
+            (Math.random() - 0.5) * 1.6,
+            -1.1 - Math.random() * 0.8,
+            0.32,
+            3,
+          );
+        }
+        this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
+        this.showToast(`Fusion : ${getBlock(mergeFullId).name} (rend 2 dalles au minage)`);
+      }
+      return;
+    }
+
     const existingDef = getBlock(existingId);
     if (existingId !== ID.AIR && existingDef.shape !== 'fluid') return;
 
-    if (selDef.solid) {
-      const hw = this.player.width * 0.45;
-      const overlapsPlayer =
-        tx < this.player.x + hw &&
-        tx + 1 > this.player.x - hw &&
-        ty < this.player.y &&
-        ty + 1 > this.player.y - this.player.height;
-      if (overlapsPlayer) return;
-    }
+    if (this.wouldBlockOverlapPlayer(tx, ty, selectedId, targetMeta)) return;
 
-    const meta = selDef.shape === 'fluid' ? 7 << 3 : this.controls.placeMeta & 3;
+    const meta = selDef.shape === 'fluid' ? 7 << 3 : targetMeta & 3;
     if (this.inventory.consumeSelected(1)) {
       this.world.setBlock(tx, ty, selectedId, meta, true);
       this.sfx.place();
@@ -737,7 +870,7 @@ class MinecraftCreateGame {
       return;
     }
 
-    // 3. Rotate Slabs, Stairs, Drills, Saws, Lasers, Fans, Speed Controllers
+    // 3. Rotate Slabs (Bas<->Haut, Gauche<->Droite), Stairs (4 orientations), Drills, Saws, Lasers, Fans
     if (
       def.shape === 'hslab' ||
       def.shape === 'vslab' ||
@@ -749,9 +882,13 @@ class MinecraftCreateGame {
       def.key === 'speed_controller'
     ) {
       const m = this.world.getMeta(tx, ty);
-      const next = (m & ~3) | ((m + 1) & 3);
+      const isSlab = def.shape === 'hslab' || def.shape === 'vslab';
+      const next = isSlab ? (m & ~3) | ((m + 1) & 1) : (m & ~3) | ((m + 1) & 3);
       this.world.setMeta(tx, ty, next);
       this.sfx.wrench();
+      if (isSlab || def.shape === 'stairs') {
+        this.showToast(`${def.name} → ${getPlacementOrientationLabel(def, next)}`);
+      }
       this.kinetics.rebuildNetworks(this.world, Math.floor(this.player.x), Math.floor(this.player.y), 38);
       return;
     }
@@ -932,6 +1069,7 @@ class MinecraftCreateGame {
     }
 
     if (this.miningTarget.progress >= 1) {
+      const minedMeta = this.world.getMeta(t.x, t.y);
       this.world.setBlock(t.x, t.y, ID.AIR, 0, true);
       if (id === this.storage.ids.METEORITE_CHEST) {
         this.inventory.addItem(this.storage.ids.PRESS_CALCULATION, 1);
@@ -943,6 +1081,12 @@ class MinecraftCreateGame {
         this.inventory.addItem(this.storage.ids.CERTUS_CRYSTAL, 4);
       } else if (id === this.storage.ids.CHARGED_CERTUS_ORE) {
         this.inventory.addItem(this.storage.ids.CHARGED_CERTUS, 2);
+      } else if ((minedMeta & MERGED_HSLAB_BIT) !== 0) {
+        const slabId = getSlabIdForFullBlock(id, 'hslab');
+        this.inventory.addItem(slabId ?? (def.dropId ?? id), slabId ? 2 : 1);
+      } else if ((minedMeta & MERGED_VSLAB_BIT) !== 0) {
+        const slabId = getSlabIdForFullBlock(id, 'vslab');
+        this.inventory.addItem(slabId ?? (def.dropId ?? id), slabId ? 2 : 1);
       } else {
         this.inventory.addItem(def.dropId ?? id, 1);
       }
@@ -970,6 +1114,10 @@ class MinecraftCreateGame {
 
     this.placeCooldown = Math.max(0, this.placeCooldown - dt);
     this.dayTime = (this.dayTime + dt * 0.0022) % 1;
+
+    // Sync contextual orientation lock button (#btn-rotate) with currently selected hotbar block shape
+    const selectedId = this.inventory.getSelectedBlockId();
+    this.controls.setSelectedShape(selectedId > 0 ? getBlock(selectedId).shape : 'full');
 
     // 1. Update Active Flying Contraptions / Offroad Rovers / Tunneliers
     const contraptionDeltas = new Map<number, { dx: number; dy: number }>();
@@ -1063,7 +1211,7 @@ class MinecraftCreateGame {
       dt,
     );
 
-    // 3. Mining & Continuous Placement (only when holding POSER or dragging in empty air)
+    // 3. Mining & Continuous Placement (suppressed during touch hold-to-preview so release commits exact sub-cell pose)
     this.updateMining(dt);
     if (
       this.primaryActionHold &&
@@ -1076,13 +1224,16 @@ class MinecraftCreateGame {
     } else if (
       this.pointerActive &&
       !this.pointerStartedOnTerrain &&
+      !this.touchAimingPlacement &&
       this.controls.toolMode === 'place' &&
       !this.inventory.isModalOpen() &&
       this.player.pilotingId === null
     ) {
-      const t = this.screenToWorldTile(this.pointerScreenX, this.pointerScreenY);
+      const t = this.updateHoverFromScreen(this.pointerScreenX, this.pointerScreenY);
       const ex = this.world.getBlockId(t.x, t.y);
-      if (this.controls.layerMode === 'bg' || ex === ID.AIR || getBlock(ex).shape === 'fluid') {
+      const tMeta = this.getResolvedPlaceMeta(selectedId, this.hoverLocalX, this.hoverLocalY);
+      const canMerge = this.getMergeFullBlockAt(t.x, t.y, selectedId, tMeta) !== null;
+      if (this.controls.layerMode === 'bg' || ex === ID.AIR || getBlock(ex).shape === 'fluid' || canMerge) {
         this.performPlaceOrInteract(t.x, t.y);
       }
     }
@@ -1149,9 +1300,16 @@ class MinecraftCreateGame {
     this.cameraX += (targetCamX - this.cameraX) * camLerp;
     this.cameraY += (targetCamY - this.cameraY) * camLerp;
 
-    // 7. Render World, Parallax Sky, Ghost Preview, Network Badges & Animated Player
+    // 7. Render World, Parallax Sky, Smart Ghost Preview, Network Badges & Animated Player
     const ghostTile = this.hoverTile ?? this.getReachTargetTile();
-    const canPlaceGhost = this.controls.toolMode === 'place' && this.canPlaceAt(ghostTile.x, ghostTile.y);
+    const ghostMeta = selectedId > 0 ? this.getResolvedPlaceMeta(selectedId, this.hoverLocalX, this.hoverLocalY) : 0;
+    const ghostMergeBlockId =
+      selectedId > 0 ? this.getMergeFullBlockAt(ghostTile.x, ghostTile.y, selectedId, ghostMeta) : null;
+    const canPlaceGhost = this.controls.toolMode === 'place' && this.canPlaceAt(ghostTile.x, ghostTile.y, ghostMeta);
+    const ghostLabel =
+      selectedId > 0 && this.isSmartShapedBlock(selectedId)
+        ? getPlacementOrientationLabel(getBlock(selectedId), ghostMeta, ghostMergeBlockId !== null)
+        : undefined;
     const miningActive = Boolean(this.miningTarget && this.miningTarget.progress > 0);
 
     this.renderer.render(
@@ -1171,11 +1329,14 @@ class MinecraftCreateGame {
         miningTarget: this.miningTarget,
         miningActive,
         canPlaceGhost,
+        ghostMergeBlockId,
+        ghostLabel,
+        orientationAuto: this.controls.orientationLock === 'auto',
         toolMode: this.controls.toolMode,
         gogglesOn: this.gogglesOn,
         layerMode: this.controls.layerMode,
-        placeMeta: this.controls.placeMeta,
-        selectedBlockId: this.inventory.getSelectedBlockId(),
+        placeMeta: ghostMeta,
+        selectedBlockId: selectedId,
         networkHud: {
           feStored: this.mekanism.stats.feStored,
           feCapacity: this.mekanism.stats.feCapacity,
